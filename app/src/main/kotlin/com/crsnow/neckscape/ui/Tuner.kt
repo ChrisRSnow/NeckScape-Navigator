@@ -46,6 +46,7 @@ import com.crsnow.neckscape.theory.openNote
 import com.crsnow.neckscape.theory.tunerReading
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** The one platform-specific piece of the tuner: mono samples (−1..1) from the microphone. */
@@ -120,9 +121,14 @@ fun TunerDialog(
         onDispose { keepAwake?.invoke(false) }
     }
 
+    // Listening is set for the instrument's lowest string: a longer frame for the cello, double bass,
+    // bass and 7-string, and nothing heard far under it (two strings ringing at once can look like one
+    // lower note). Picking another instrument starts the microphone again.
+    val lowestHz = 440.0 * 2.0.pow((tuning.midi.min() - 69) / 12.0)
+
     // Only while the app is on screen: the microphone stops in the background.
-    LifecycleStartEffect(input) {
-        val tracker = PitchTracker(SAMPLE_RATE)
+    LifecycleStartEffect(input, lowestHz) {
+        val tracker = PitchTracker(SAMPLE_RATE, lowestHz)
         problem.value = null
         input?.start(SAMPLE_RATE, { block, count -> if (tracker.feed(block, count)) heard.value = tracker.hz }) { problem.value = it }
         onStopOrDispose {
@@ -181,7 +187,8 @@ fun TunerDialog(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            reading?.let { "Hearing ${it.note}  ·  ${"%.1f".format(it.hz)} Hz" } ?: " ",
+                            // To a hundredth of a hertz on the low strings, where a cent is a twentieth of one.
+                            reading?.let { "Hearing ${it.note}  ·  ${(if (it.hz < 100) "%.2f" else "%.1f").format(it.hz)} Hz" } ?: " ",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

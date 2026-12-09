@@ -18,8 +18,8 @@ android {
         applicationId = "com.crsnow.neckscape"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
     }
 
     signingConfigs {
@@ -50,6 +50,13 @@ android {
     buildFeatures {
         compose = true
     }
+}
+
+// Gradle properties named neckscape.* reach the tests as system properties: the tuner corpus
+// test (CorpusTest) runs only when given the corpus, -Pneckscape.corpus=<dir>.
+tasks.withType<Test>().configureEach {
+    project.properties.filterKeys { it.startsWith("neckscape.") }.forEach { (k, v) -> systemProperty(k, v.toString()) }
+    maxHeapSize = "2g"
 }
 
 dependencies {

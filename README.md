@@ -43,9 +43,22 @@ apps built from the same code.
   once it holds in tune. On Android the screen stays on while it's open, and the
   tuner shows over the lock screen. It also tunes violin, cello and double bass, and the
   concert pitch can move from A = 440 Hz (415–466, with 432, 442 and 443 a tap
-  away; in Settings too), which retunes playback to match. Pitch detection is YIN
-  (de Cheveigné & Kawahara, 2002), computed with an FFT, with outlier rejection
-  and a median for a steady needle.
+  away; in Settings too), which retunes playback to match. Pitch detection
+  matches the harmonic series in a Hann-windowed FFT (a longer frame for the
+  low instruments), places each partial by its phase change between two frames,
+  and fits a stiff string's f0 and inharmonicity to up to 40 partials, so a weak
+  or missing fundamental (a phone microphone on a low E or a bass string) still
+  reads true, and a bright low string doesn't read sharp. Fundamentals are also
+  found from the spacing of the partials, so a pluck's bright start isn't read
+  an octave up, and a partial off the string's curve (room rumble where the
+  fundamental should be) is left out of the fit. A fundamental that only has
+  partials on every 2nd, 3rd… harmonic (the rest a body resonance or a string
+  ringing along) is the note that many times higher, and a frame the pluck has
+  only just reached is skipped rather than read an octave down. Its gate follows the
+  room's noise floor, so the quiet unprocessed microphone is heard; outlier
+  rejection and a median keep the needle steady, and a new pluck takes over at
+  once. It's scored on about 3,000 recorded plucked notes (see *Tuner corpus*
+  below).
 - **Sound** — tap any fret to hear it; ▶ Play runs the scale up and down in the
   numbered order (tempo slider, 40–240 BPM), or strums the chord. A ring shows
   the note(s) sounding. Stepping to a shape strums it.
@@ -112,6 +125,39 @@ First launch needs right-click → Open (see the README.txt inside). For a signe
 AGP 9.4 (built-in Kotlin, so no `kotlin.android` plugin) · Kotlin 2.4 ·
 Compose BOM 2026.09 (Android) / Compose Multiplatform 1.12 (desktop) ·
 compileSdk 37 · minSdk 26.
+
+### Tuner corpus
+
+`CorpusTest` scores the tuner on real plucked notes from public recordings,
+each note's pitch measured offline. The recordings aren't in the repo (a few GB,
+each set under its own licence: IDMT's are non-commercial), so it's opt-in:
+
+```sh
+CORPUS=~/projects/android/neckscape-corpus     # anywhere outside the repo
+python3 -m venv $CORPUS/.venv && $CORPUS/.venv/bin/pip install numpy scipy
+# Downloads into $CORPUS/raw: iowa/ from theremin.music.uiowa.edu/MIS.html
+# (guitar, and double bass, cello, viola and violin pizzicato, mono files) and
+# idmt/ from Zenodo (IDMT-SMT-BASS.zip, record 7188892; IDMT-SMT-GUITAR_V2.zip,
+# record 7544110). Room noise from a phone's microphone, as float32 little-endian
+# mono at 44.1 kHz, goes in $CORPUS/noise-8pro.f32.
+$CORPUS/.venv/bin/python -I tools/tuner_corpus.py $CORPUS     # → $CORPUS/prepared (needs ffmpeg)
+./gradlew :app:testDebugUnitTest --tests '*CorpusTest*' --rerun -Pneckscape.corpus=$CORPUS
+```
+
+`tools/tuner_corpus.py` splits the recordings into single notes and measures
+each one two independent ways (the phase slope of each partial, and a long
+zero-padded FFT), dropping notes where they disagree by more than 3 cents.
+Every note is labelled from its measured pitch: the recordings' own labels are
+only note names, the players aren't exactly in tune, and some are wrong. A
+note's pitch is a band: from its upper partials' stiff-string series to where its
+two lowest partials put it, which a guitar's or cello's body pulls a few cents
+off. A band wider than 10 cents marks a note as ambiguous. The test runs every
+note through a fresh `PitchTracker` as recorded, then as a phone hears it (bass
+rolled off below 100 Hz, over the phone's own room noise, at −35 and −50 dBFS).
+It reports, per instrument, the readings within 3 and 10 cents, the wrong notes,
+blanks, wrong readings in the first moments of a pluck, and the time to settle.
+Results go in `$CORPUS/results/`. Notes are split 70/30 into `dev` and
+`check`: tune on `dev`, and check that `check` agrees.
 
 ## Layout
 

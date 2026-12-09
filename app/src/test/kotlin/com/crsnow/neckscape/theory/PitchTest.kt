@@ -6,8 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 class PitchTest {
@@ -15,10 +17,42 @@ class PitchTest {
 
     private fun hz(midi: Int) = 440.0 * 2.0.pow((midi - 69) / 12.0)
 
+    /** Enough samples for the longer frame, so any detector can take its span from the end. */
+    private val length = PitchDetector(PitchDetector.LOW_FRAME).span
+
+    /** What the tuner hears in [x] for an instrument whose lowest string is at [lowest]. */
+    private fun hear(x: FloatArray, lowest: Double = hz(40)) = PitchDetector(PitchDetector.frameFor(lowest)).detect(x, rate)
+
+    /**
+     * A plucked stiff string as a phone's microphone hears it: partials sharpened by
+     * inharmonicity [b] and decaying (the high ones faster), the bass rolled off
+     * below [micHz] (fourth order: a low E's fundamental 13 dB down, a bass E1's 37),
+     * peaking at [peakDbfs] over white noise at [noiseDbfs].
+     */
+    private fun pluck(
+        f0: Double, b: Double, seconds: Double = 0.6, peakDbfs: Double = -30.0, noiseDbfs: Double = -85.0,
+        micHz: Double = 120.0, partials: IntRange = 1..40, seed: Int = 1,
+    ): FloatArray {
+        val random = Random(seed)
+        val out = DoubleArray((seconds * rate).toInt())
+        for (h in partials) {
+            val f = h * f0 * sqrt(1 + b * h * h)
+            if (f > 8000) break
+            val r = (f / micHz).pow(4)
+            val a = abs(sin(PI * h * 0.13)) / h * r / sqrt(1 + r * r)
+            val decay = 3.0 * rate / (1 + 0.15 * h)
+            val phase = random.nextDouble() * 2 * PI
+            for (i in out.indices) out[i] += a * exp(-i / decay) * sin(2 * PI * f * i / rate + phase)
+        }
+        val scale = 10.0.pow(peakDbfs / 20) / out.maxOf { abs(it) }
+        val noise = 10.0.pow(noiseDbfs / 20) * sqrt(12.0)
+        return FloatArray(out.size) { (out[it] * scale + noise * (random.nextDouble() - 0.5)).toFloat() }
+    }
+
     /** A string-like tone: a fundamental with weaker harmonics (the 2nd strong, as on a guitar), plus noise. */
     private fun tone(f: Double, noise: Double = 0.0, seed: Int = 1): FloatArray {
         val random = Random(seed)
-        return FloatArray(PitchDetector.WINDOW) { i ->
+        return FloatArray(length) { i ->
             val t = i.toDouble() / rate
             val s = 0.5 * sin(2 * PI * f * t) + 0.45 * sin(4 * PI * f * t) + 0.2 * sin(6 * PI * f * t) + 0.1 * sin(8 * PI * f * t)
             (0.4 * s + noise * (random.nextDouble() - 0.5)).toFloat()
@@ -29,7 +63,7 @@ class PitchTest {
         for (tuning in Tunings.all) for (m in tuning.midi) {
             for (offset in listOf(-30.0, 0.0, 12.0)) {
                 val f = hz(m) * 2.0.pow(offset / 1200)
-                val heard = PitchDetector.detect(tone(f), rate)!!.hz
+                val heard = hear(tone(f), hz(tuning.midi.min()))!!.hz
                 assertTrue("${tuning.name} ${m} ${offset}¢: heard ${cents(heard, f)}¢ off", abs(cents(heard, f)) < 1.0)
             }
         }
@@ -37,7 +71,7 @@ class PitchTest {
 
     @Test fun `noise doesn't throw it off`() {
         for (m in listOf(28, 40, 45, 57, 64)) {
-            val heard = PitchDetector.detect(tone(hz(m), noise = 0.2, seed = m), rate)!!.hz
+            val heard = hear(tone(hz(m), noise = 0.2, seed = m), hz(m))!!.hz
             assertTrue("midi $m: ${cents(heard, hz(m))}¢", abs(cents(heard, hz(m))) < 3.0)
         }
     }
@@ -46,8 +80,8 @@ class PitchTest {
         // Each sound, from the low E to the top fret: the reference notes the tuner plays have to be right.
         for (instrument in listOf(Instrument.Acoustic, Instrument.Classical, Instrument.Electric)) for (m in 40..88 step 4) {
             val pcm = PluckSynth.render(listOf(NoteEvent(m, 0.0)), ring = 1.0, instrument = instrument)
-            val window = FloatArray(PitchDetector.WINDOW) { pcm[4000 + it] / 32768f }
-            val heard = PitchDetector.detect(window, rate)!!.hz
+            val window = FloatArray(PitchDetector().span) { pcm[4000 + it] / 32768f }
+            val heard = hear(window)!!.hz
             assertTrue("$instrument midi $m: ${cents(heard, hz(m))}¢", abs(cents(heard, hz(m))) < 1.0)
         }
     }
@@ -68,9 +102,9 @@ class PitchTest {
     }
 
     @Test fun `silence and noise aren't notes`() {
-        assertNull(PitchDetector.detect(FloatArray(PitchDetector.WINDOW), rate))
+        assertNull(hear(FloatArray(length)))
         val random = Random(7)
-        assertNull(PitchDetector.detect(FloatArray(PitchDetector.WINDOW) { (random.nextDouble() - 0.5).toFloat() }, rate))
+        for (lowest in listOf(hz(40), hz(28))) assertNull(hear(FloatArray(length) { (random.nextDouble() - 0.5).toFloat() }, lowest))
     }
 
     @Test fun `the FFT matches a plain DFT`() {
@@ -143,7 +177,7 @@ class PitchTest {
         assertEquals(7.85, tunerReading(110.5, standard).stringCents, 0.01)
         // And the app plays A at 442 when asked to.
         val pcm = PluckSynth.render(listOf(NoteEvent(69, 0.0)), ring = 1.0, a4 = 442.0)
-        val heard = PitchDetector.detect(FloatArray(PitchDetector.WINDOW) { pcm[4000 + it] / 32768f }, rate)!!.hz
+        val heard = hear(FloatArray(PitchDetector().span) { pcm[4000 + it] / 32768f })!!.hz
         assertTrue("heard $heard", abs(cents(heard, 442.0)) < 1)
     }
 
@@ -153,7 +187,7 @@ class PitchTest {
         assertEquals(listOf(36, 43, 50, 57), cello.midi)
         assertEquals(listOf(28, 33, 38, 43), bass.midi)
         for (t in TunerInstruments.all) for ((s, m) in t.midi.withIndex()) {
-            val heard = PitchDetector.detect(tone(hz(m) * 2.0.pow(-8 / 1200.0)), rate)!!.hz
+            val heard = hear(tone(hz(m) * 2.0.pow(-8 / 1200.0)), hz(t.midi.min()))!!.hz
             val r = tunerReading(heard, t)
             assertEquals("${t.name} string $s", s, r.string)
             assertEquals("${t.name} string $s", -8.0, r.stringCents, 1.0)
@@ -174,5 +208,175 @@ class PitchTest {
         assertEquals(600.0, g.stringCents, 0.01)
         assertEquals("E2", standard.openNote(0))
         assertEquals("E4", standard.openNote(5))
+    }
+
+    @Test fun `bright low strings through a phone's microphone read true, not sharp`() {
+        // Stiff strings, the fundamental weak: by the waveform's period (YIN) the low E read
+        // 10 cents sharp and a bass's E1 17, until the upper partials had died away.
+        for ((name, midi, b) in listOf(
+            Triple("guitar E2", 40, 1.1e-4), Triple("drop D", 38, 1.1e-4), Triple("7-string B1", 35, 1.3e-4),
+            Triple("cello C2", 36, 5e-5), Triple("bass E1", 28, 1.5e-4),
+        )) {
+            val heard = hear(pluck(hz(midi), b), hz(midi))!!
+            assertEquals(name, 0.0, cents(heard.hz, hz(midi)), 0.5)
+            assertEquals("$name B", b, heard.inharmonicity, b * 0.15)
+        }
+    }
+
+    @Test fun `a missing fundamental is still the note, and a loud 2nd harmonic isn't an octave up`() {
+        // A bass E1 and a violin G3 with no fundamental at all.
+        assertEquals(0.0, cents(hear(pluck(hz(28), 1.5e-4, partials = 2..40), hz(28))!!.hz, hz(28)), 0.5)
+        assertEquals(0.0, cents(hear(pluck(hz(55), 3e-5, partials = 2..30), hz(55))!!.hz, hz(55)), 0.5)
+        val f = hz(62)
+        val d4 = FloatArray(length) { i -> (0.1 * sin(2 * PI * f * i / rate) + 0.4 * sin(4 * PI * f * i / rate) + 0.1 * sin(6 * PI * f * i / rate)).toFloat() }
+        assertEquals(0.0, cents(hear(d4, hz(55))!!.hz, f), 0.5)
+    }
+
+    @Test fun `quiet notes from a microphone with no automatic gain are heard`() {
+        // A low E at -60 dBFS: under the old fixed gate (-54 dBFS RMS), nothing.
+        for (level in listOf(-45.0, -60.0)) {
+            val heard = hear(pluck(hz(40), 1.1e-4, peakDbfs = level, noiseDbfs = level - 40))
+            assertEquals("$level dBFS", 0.0, cents(heard!!.hz, hz(40)), 0.5)
+        }
+    }
+
+    @Test fun `a faint hum in a quiet room isn't a note`() {
+        val random = Random(9)
+        val quiet = 10.0.pow(-102 / 20.0)
+        val hum = FloatArray(length) { i ->
+            val t = i.toDouble() / rate
+            (quiet * (sin(2 * PI * 50 * t) + 0.5 * sin(2 * PI * 100 * t) + 0.3 * sin(2 * PI * 150 * t)) + 1e-6 * (random.nextDouble() - 0.5)).toFloat()
+        }
+        assertNull(hear(hum))
+        // The same hum loud enough to hear is one.
+        val loud = FloatArray(length) { hum[it] * 1000 }
+        assertEquals(50.0, hear(loud, hz(28))!!.hz, 0.01)
+    }
+
+    @Test fun `the phase refinement pins a steady tone between bins`() {
+        for (lowest in listOf(hz(40), hz(28))) for (f in listOf(41.2, 82.41, 440.0, 441.37, 1234.56)) {
+            val x = FloatArray(length) { i -> (0.5 * sin(2 * PI * f * i / rate)).toFloat() }
+            assertEquals("$f Hz", f, hear(x, lowest)!!.hz, 0.001)
+        }
+    }
+
+    @Test fun `the fit takes the partials, not phantom ones beside them`() {
+        // Phantom partials (a guitar's longitudinal modes) at the sums of two partials sit flat of
+        // the real partial there, 2 f_8 is 25 Hz under f_16: picked, they'd pull B (and f0) off.
+        val f0 = hz(40)
+        val b = 2e-4
+        fun partial(h: Int) = h * f0 * sqrt(1 + b * h * h)
+        val x = FloatArray(length) { i ->
+            val t = i.toDouble() / rate
+            var s = 0.0
+            for (h in 1..30) s += 0.5 / h * sin(2 * PI * partial(h) * t + h)
+            for (h in 5..15) s += 0.3 / (2 * h) * sin(2 * PI * 2 * partial(h) * t)
+            (0.3 * s).toFloat()
+        }
+        val heard = hear(x)!!
+        assertEquals(0.0, cents(heard.hz, f0), 0.1)
+        assertEquals(b, heard.inharmonicity, 0.05 * b)
+        assertTrue("${heard.partials} partials", heard.partials >= 25)
+    }
+
+    @Test fun `a pluck's bright start through a small speaker isn't read an octave or a twelfth up`() {
+        // Heard from a laptop: nothing under the 3rd harmonic, the loudest partials around 1.2 kHz. The
+        // eight strongest peaks are all upper partials, so the fundamental comes from their spacing; and
+        // scored over a shared band, 2·f0 and 3·f0 don't win on partials the true one wasn't counted for.
+        for (midi in listOf(40, 45, 35)) {
+            val f0 = hz(midi)
+            val x = FloatArray(length) { i ->
+                val t = i.toDouble() / rate
+                var s = 0.0
+                for (h in 3..40) {
+                    val f = h * f0 * sqrt(1 + 1e-4 * h * h)
+                    s += sin(2 * PI * f * t + h) / (1 + ((f - 1200) / 400).pow(2)) / sqrt(h.toDouble())
+                }
+                (0.05 * s).toFloat()
+            }
+            assertEquals("midi $midi", 0.0, cents(hear(x, hz(40))!!.hz, f0), 0.5)
+        }
+    }
+
+    @Test fun `room rumble beside a missing fundamental doesn't pull the reading`() {
+        // A drop-D string with no fundamental (a small speaker) and the room's rumble 2 Hz above where it
+        // would be: taken for the fundamental, it read 11 cents sharp. Off the stiff-string line, it's dropped.
+        val f0 = hz(38)
+        val b = 1.1e-4
+        val x = FloatArray(length) { i ->
+            val t = i.toDouble() / rate
+            var s = 0.4 * sin(2 * PI * (f0 + 2.0) * t)
+            for (h in 2..30) s += sin(2 * PI * h * f0 * sqrt(1 + b * h * h) * t + h) / h
+            (0.1 * s).toFloat()
+        }
+        assertEquals(0.0, cents(hear(x, hz(40))!!.hz, f0), 0.5)
+    }
+
+    @Test fun `a body resonance a third of the way down doesn't take the note down a twelfth`() {
+        // Like a recorded classical guitar's E3 (tools/tuner_corpus.py): beside its partials (the 4th missing),
+        // a resonance 9 dB down near a third of the note and a faint one near two thirds. A fundamental
+        // a third as high got every partial as its 3rd, 6th, 9th… and the gaps filled: it read 54 Hz.
+        val f0 = 163.3
+        val parts = mapOf(1 to 1.0, 2 to 0.48, 3 to 0.17, 5 to 0.008, 6 to 0.009)
+        val x = FloatArray(length) { i ->
+            val t = i.toDouble() / rate
+            var s = 0.35 * sin(2 * PI * 53.8 * t) + 0.0116 * sin(2 * PI * 113.0 * t + 1)
+            for ((h, a) in parts) s += a * sin(2 * PI * h * f0 * t + h)
+            (0.01 * s).toFloat()
+        }
+        assertEquals(0.0, cents(hear(x)!!.hz, f0), 1.0)
+    }
+
+    @Test fun `a note only just starting in the frame waits until it fills half`() {
+        val detector = PitchDetector(PitchDetector.FRAME)
+        val note = pluck(hz(45), 1e-4, seconds = 1.0, peakDbfs = -30.0)
+        // The pluck a quarter of a frame from the end: a short burst, not read yet.
+        val late = FloatArray(detector.span) { i -> if (i < detector.span - detector.frame / 4) 0f else note[i - (detector.span - detector.frame / 4)] }
+        assertNull(detector.detect(late, rate))
+        assertTrue(detector.onset)
+        // Three quarters in: read true.
+        val filled = FloatArray(detector.span) { i -> if (i < detector.span - 3 * detector.frame / 4) 0f else note[i - (detector.span - 3 * detector.frame / 4)] }
+        assertEquals(0.0, cents(detector.detect(filled, rate)!!.hz, hz(45)), 1.0)
+        assertTrue(!detector.onset)
+    }
+
+    @Test fun `a new pluck takes over from the last note at once, with nothing wrong between`() {
+        val tracker = PitchTracker(rate)
+        val old = pluck(hz(40), 1.1e-4, seconds = 1.0, peakDbfs = -45.0)
+        val new = pluck(hz(45), 1e-4, seconds = 1.0, peakDbfs = -30.0, seed = 2)
+        var t = 0.0
+        var switched = Double.NaN
+        for (x in listOf(old, new)) for (start in x.indices step 1024) {
+            tracker.feed(x.copyOfRange(start, minOf(x.size, start + 1024)))
+            t += 1024.0 / rate
+            val heard = tracker.hz ?: continue
+            val near = listOf(40, 45).firstOrNull { abs(cents(heard, hz(it))) < 2 }
+            assertTrue("$heard Hz at $t s", near != null)
+            if (near == 45 && switched.isNaN()) switched = t - 1.0
+        }
+        // Waiting for three readings in a row to agree took 0.21 s.
+        assertTrue("took $switched s", switched < 0.18)
+    }
+
+    @Test fun `the low instruments get the longer frame`() {
+        assertEquals(PitchDetector.FRAME, PitchDetector.frameFor(hz(40)))
+        assertEquals(PitchDetector.FRAME, PitchDetector.frameFor(hz(38)))
+        for (low in listOf(36, 35, 28)) assertEquals(PitchDetector.LOW_FRAME, PitchDetector.frameFor(hz(low)))
+    }
+
+    @Test fun `the tracker settles on a quiet, bright low E soon after the pluck and never strays`() {
+        for ((midi, b) in listOf(40 to 1.1e-4, 28 to 1.5e-4)) {
+            val tracker = PitchTracker(rate, hz(midi))
+            val x = pluck(hz(midi), b, seconds = 2.0, peakDbfs = -45.0)
+            var settled = Double.NaN
+            for (start in x.indices step 1024) {
+                tracker.feed(x.copyOfRange(start, minOf(x.size, start + 1024)))
+                val heard = tracker.hz ?: continue
+                val t = (start + 1024.0) / rate
+                assertEquals("midi $midi at $t s", 0.0, cents(heard, hz(midi)), 1.0)
+                if (settled.isNaN()) settled = t
+            }
+            assertTrue("midi $midi settled at $settled s", settled < if (midi < 30) 0.7 else 0.5)
+        }
     }
 }
