@@ -55,9 +55,29 @@ class MainActivity : ComponentActivity() {
     }
     private val createPdf = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf"), ::saveTo)
     private val createMidi = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/midi"), ::saveTo)
-    private val saver = FileSaver { name, mime, bytes ->
-        pending = bytes
-        if (mime == "audio/midi") createMidi.launch(name) else createPdf.launch(name)
+
+    // A recording is copied across from its temporary file; not saved, it's deleted.
+    private fun saveFileTo(uri: Uri?) {
+        val file = pendingFile ?: return
+        pendingFile = null
+        val ok = uri != null && runCatching {
+            contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null
+        }.getOrDefault(false)
+        file.delete()
+        Toast.makeText(this, if (uri == null) "Recording not saved" else if (ok) "Saved" else "Couldn't save the file", Toast.LENGTH_SHORT).show()
+    }
+    private val createWav = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav"), ::saveFileTo)
+    private val saver = object : FileSaver {
+        override fun save(fileName: String, mimeType: String, bytes: ByteArray) {
+            pending = bytes
+            if (mimeType == "audio/midi") createMidi.launch(fileName) else createPdf.launch(fileName)
+        }
+
+        override fun saveFile(fileName: String, mimeType: String, file: java.io.File) {
+            pendingFile?.delete()
+            pendingFile = file
+            createWav.launch(fileName)
+        }
     }
 
     private var onOpened: ((String, ByteArray) -> Unit)? = null
@@ -196,6 +216,8 @@ class MainActivity : ComponentActivity() {
     private companion object {
         var bridge: BridgeServer? = null
         var tools: AiTools? = null
+        /** A recording waiting for the document picker: here, so it outlives the activity if the screen turns meanwhile. */
+        var pendingFile: java.io.File? = null
     }
 }
 

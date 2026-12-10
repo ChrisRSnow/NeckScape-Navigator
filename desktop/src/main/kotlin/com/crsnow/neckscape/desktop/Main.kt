@@ -56,7 +56,25 @@ fun main() = application {
         state = rememberWindowState(width = 1280.dp, height = 900.dp),
     ) {
         NeckScapeTheme(fontFamily = InterFamily, logo = LogoPainter) {
-            val saver = remember(window) { FileSaver { name, _, bytes -> saveAndOpen(window, name, bytes) } }
+            val saver = remember(window) {
+                object : FileSaver {
+                    override fun save(fileName: String, mimeType: String, bytes: ByteArray) = saveAndOpen(window, fileName, bytes)
+
+                    // A recording: saved where the user picks, not opened.
+                    override fun saveFile(fileName: String, mimeType: String, file: File) {
+                        try {
+                            val dialog = FileDialog(window, "Save the recording", FileDialog.SAVE).apply {
+                                this.file = fileName
+                                isVisible = true
+                            }
+                            val to = File(dialog.directory ?: return, dialog.file ?: return)
+                            file.copyTo(to, overwrite = true)
+                        } finally {
+                            file.delete()
+                        }
+                    }
+                }
+            }
             val opener = remember(window) { FileOpener { onFile -> pickFile(window)?.let { onFile(it.name, it.readBytes()) } } }
             CompositionLocalProvider(
                 LocalNotePlayer provides player,

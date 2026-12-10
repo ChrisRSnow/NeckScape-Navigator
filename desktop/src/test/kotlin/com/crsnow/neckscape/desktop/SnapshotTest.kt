@@ -190,10 +190,14 @@ class SnapshotTest {
                     val f = 110.0 * Math.pow(2.0, -12 / 1200.0)
                     var t = 0
                     val block = FloatArray(1024)
-                    repeat(sampleRate * 2 / block.size) {
+                    // Half a second of a quiet room first: a sound there from the very start would be the room.
+                    val lead = sampleRate / 2
+                    val noise = java.util.Random(1)
+                    repeat((sampleRate * 2 + lead) / block.size) {
                         for (i in block.indices) {
                             val x = 2 * Math.PI * f * (t + i) / sampleRate
-                            block[i] = (0.3 * Math.sin(x) + 0.2 * Math.sin(2 * x) + 0.1 * Math.sin(3 * x)).toFloat()
+                            val string = if (t + i < lead) 0.0 else 0.3 * Math.sin(x) + 0.2 * Math.sin(2 * x) + 0.1 * Math.sin(3 * x)
+                            block[i] = (string + 1e-4 * noise.nextGaussian()).toFloat()
                         }
                         t += block.size
                         if (running) onBlock(block, block.size)

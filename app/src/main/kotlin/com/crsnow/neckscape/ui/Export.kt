@@ -22,6 +22,18 @@ import com.crsnow.neckscape.theory.Voicing
 /** Saves a file the user asked for: a save dialog on desktop, the document picker on Android. */
 fun interface FileSaver {
     fun save(fileName: String, mimeType: String, bytes: ByteArray)
+
+    /**
+     * Saves [file] as [fileName], then deletes it (saved or not): for a big file, such as a recording,
+     * which a platform can copy across rather than read into memory.
+     */
+    fun saveFile(fileName: String, mimeType: String, file: java.io.File) {
+        try {
+            save(fileName, mimeType, file.readBytes())
+        } finally {
+            file.delete()
+        }
+    }
 }
 
 val LocalFileSaver = staticCompositionLocalOf<FileSaver?> { null }

@@ -18,7 +18,9 @@ import kotlin.math.pow
  *
  *   ./gradlew :app:testDebugUnitTest --tests '*CorpusTest*' --rerun -Pneckscape.corpus=<dir>
  *
- * (-Pneckscape.corpus.conditions=studio,phone picks conditions.)
+ * (-Pneckscape.corpus.conditions=studio,phone picks conditions; -Pneckscape.corpus.sensitivity=<dB>
+ * sets the tracker's [PitchTracker.overFloorDb]; -Pneckscape.corpus.noise=<file> takes another room's
+ * noise for the phone conditions, such as a WAV from the tuner's Record the microphone.)
  *
  * Each note goes through a fresh [PitchTracker] set for its instrument, under each
  * [Condition], and every reading is compared with the measured pitch of the audio it
@@ -31,6 +33,7 @@ import kotlin.math.pow
 class CorpusTest {
     private val rate = 44100
     private val hop = PitchTracker.HOP
+    private val sensitivity = System.getProperty("neckscape.corpus.sensitivity")?.toDouble()
 
     data class Note(
         val id: String, val split: String, val source: String, val instrument: String, val lowestHz: Double,
@@ -59,7 +62,8 @@ class CorpusTest {
         assumeTrue("no corpus given (-Pneckscape.corpus=<dir>)", dir != null && File(dir, "manifest.tsv").exists())
         dir!!
         val notes = load(dir)
-        val noise = File(dir.parentFile, "noise-8pro.f32").takeIf { it.exists() }?.let(::readF32)
+        val noise = (System.getProperty("neckscape.corpus.noise")?.let(::File) ?: File(dir.parentFile, "noise-8pro.f32"))
+            .takeIf { it.exists() }?.let { if (it.extension.equals("wav", ignoreCase = true)) readWav(it) else readF32(it) }
         val only = System.getProperty("neckscape.corpus.conditions")?.split(",")?.toSet()
         val out = File(dir.parentFile, "results").apply { mkdirs() }
         val report = StringBuilder()
@@ -124,6 +128,7 @@ class CorpusTest {
             for (i in x.indices) x[i] += noise[(offset + i) % noise.size]
         }
         val tracker = PitchTracker(rate, n.lowestHz)
+        sensitivity?.let { tracker.overFloorDb = it }
         val readings = ArrayList<Reading>()
         var i = 0
         while (i + hop <= x.size) {
@@ -378,6 +383,38 @@ class CorpusTest {
     private fun loadLive(dir: File): Map<String, List<Reading>> =
         File(dir, "live.tsv").readLines().drop(1).filter { it.isNotBlank() }.map { it.split('\t') }
             .groupBy({ it[0] }, { Reading(it[1].toDouble(), it.getOrNull(2)?.takeIf(String::isNotEmpty)?.toDouble(), it.getOrNull(3)?.takeIf(String::isNotEmpty)?.let { s -> s == "1" }) })
+
+    /** A mono WAV at [rate]: 32-bit float (the tuner's recordings) or 16-bit; of more channels, the first. */
+    private fun readWav(f: File): FloatArray {
+        val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        require(b.getInt(0) == 0x46464952 && b.getInt(8) == 0x45564157) { "$f isn't a WAV file" }
+        var at = 12
+        var format = 0
+        var channels = 1
+        var bits = 0
+        while (at + 8 <= b.limit()) {
+            val id = String(b.array(), at, 4)
+            val size = b.getInt(at + 4)
+            if (id == "fmt ") {
+                format = b.getShort(at + 8).toInt()
+                channels = b.getShort(at + 10).toInt()
+                require(b.getInt(at + 12) == rate) { "$f isn't at $rate Hz" }
+                bits = b.getShort(at + 22).toInt()
+            } else if (id == "data") {
+                val frames = minOf(size, b.limit() - at - 8) / (channels * bits / 8)
+                return FloatArray(frames) { i ->
+                    val p = at + 8 + i * channels * bits / 8
+                    when {
+                        format == 3 && bits == 32 -> b.getFloat(p)
+                        format == 1 && bits == 16 -> b.getShort(p) / 32768f
+                        else -> error("$f: only 32-bit float or 16-bit WAVs")
+                    }
+                }
+            }
+            at += 8 + size + size % 2
+        }
+        error("$f has no audio")
+    }
 
     private fun readF32(f: File): FloatArray {
         val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()

@@ -2,6 +2,7 @@ package com.crsnow.neckscape.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,10 +13,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,6 +31,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -45,7 +52,12 @@ import com.crsnow.neckscape.theory.TunerInstruments
 import com.crsnow.neckscape.theory.Tuning
 import com.crsnow.neckscape.theory.openNote
 import com.crsnow.neckscape.theory.tunerReading
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.File
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -59,6 +71,9 @@ interface AudioInput {
      */
     fun start(sampleRate: Int, onBlock: (FloatArray, Int) -> Unit, onError: (String) -> Unit)
     fun stop()
+
+    /** What's listening, for a recording's notes: the device, and on a phone the source and microphone. */
+    val description: String get() = ""
 }
 
 /** Provided by each platform's entry point; null (no tuner) where there's no microphone. */
@@ -87,6 +102,25 @@ interface TunerLog {
 val LocalTunerLog = staticCompositionLocalOf<TunerLog?> { null }
 
 private const val SAMPLE_RATE = 44_100
+
+/**
+ * The tuner's recording of its microphone, if one is running ([MicRecording]): kept outside the
+ * dialog so it carries on when the screen turns (and the dialog is built again), and ended only
+ * when it's switched off or the tuner closes.
+ */
+private object Tape {
+    @Volatile var recording: MicRecording? = null
+
+    /** A new temporary file for a recording; any left over from a day ago (the app closed mid-way) go. */
+    fun newFile(): File {
+        val dayAgo = System.currentTimeMillis() - 86_400_000
+        File(System.getProperty("java.io.tmpdir")).listFiles { f -> f.name.startsWith(PREFIX) && f.lastModified() < dayAgo }
+            ?.forEach { it.delete() }
+        return File.createTempFile(PREFIX, ".wav")
+    }
+
+    private const val PREFIX = "neckscape-mic-"
+}
 private val InTune = Color(0xFF43A047)
 private val Near = Color(0xFFFB8C00)
 private val Off = Color(0xFFE53935)
@@ -111,9 +145,12 @@ fun TunerDialog(
     neckName: String,
     referenceA: Int = 440,
     onReferenceA: ((Int) -> Unit)? = null,
+    thresholdDb: Int = TUNER_THRESHOLD_DB,
+    onThresholdDb: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val input = LocalAudioInput.current
+    val saver = LocalFileSaver.current
     val player = LocalNotePlayer.current
     val heard = remember { MutableStateFlow<Double?>(null) }
     val settled = remember { MutableStateFlow(false) }
@@ -121,6 +158,12 @@ fun TunerDialog(
     val hz by heard.collectAsState()
     val sure by settled.collectAsState()
     val error by problem.collectAsState()
+    // How far the loudest sound of the last quarter second stood over the noise, for setting the sensitivity.
+    val loudness = remember { MutableStateFlow<Double?>(null) }
+    val loudest by loudness.collectAsState()
+    val threshold by rememberUpdatedState(thresholdDb)
+    val listening = remember { AtomicReference<PitchTracker?>(null) }
+    LaunchedEffect(thresholdDb) { listening.get()?.overFloorDb = thresholdDb.toDouble() }
     // The neck's own tuning unless another instrument is picked (they're for the tuner only).
     var other by remember { mutableStateOf<Tuning?>(null) }
     val tuning = other ?: neck
@@ -147,25 +190,79 @@ fun TunerDialog(
     // Only while the app is on screen: the microphone stops in the background.
     val log = LocalTunerLog.current
     LifecycleStartEffect(input, lowestHz) {
-        val tracker = PitchTracker(SAMPLE_RATE, lowestHz)
+        val tracker = PitchTracker(SAMPLE_RATE, lowestHz).apply { overFloorDb = threshold.toDouble() }
+        listening.set(tracker)
         problem.value = null
         if (log != null && input != null) {
             log.started(SAMPLE_RATE, lowestHz, tuningName)
             tracker.onFrame = log::frame
         }
+        var loudestNow = Double.NaN
+        var sinceShown = 0
         input?.start(SAMPLE_RATE, { block, count ->
             log?.heard(block, count)
+            Tape.recording?.write(block, count)
             if (tracker.feed(block, count)) {
                 heard.value = tracker.hz
                 settled.value = tracker.sure
+            }
+            val margin = tracker.marginDb
+            if (!margin.isNaN() && (loudestNow.isNaN() || margin > loudestNow)) loudestNow = margin
+            sinceShown += count
+            if (sinceShown >= SAMPLE_RATE / 4) {
+                loudness.value = loudestNow.takeUnless { it.isNaN() }
+                loudestNow = Double.NaN
+                sinceShown = 0
             }
         }) { problem.value = it }
         onStopOrDispose {
             input?.stop()
             if (input != null) log?.stopped()
+            listening.compareAndSet(tracker, null)
             heard.value = null
             settled.value = false
+            loudness.value = null
         }
+    }
+
+    // Recording what the microphone hears: switched off (or the tuner closed), it's offered to save.
+    var recording by remember { mutableStateOf(Tape.recording) }
+    var recorded by remember { mutableStateOf(0.0) }
+    fun stopRecording() {
+        val rec = Tape.recording ?: return
+        Tape.recording = null
+        recording = null
+        val file = rec.finish()
+        if (saver != null) saver.saveFile(rec.fileName, "audio/wav", file) else file.delete()
+    }
+    fun startRecording() {
+        stopRecording()
+        val comment = listOf(
+            "NeckScape $APP_VERSION tuner microphone, $SAMPLE_RATE Hz",
+            input?.description.orEmpty(),
+            "listening for $tuningName",
+            "sensitivity $thresholdDb dB",
+            "started " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")),
+        ).filter { it.isNotEmpty() }.joinToString("; ")
+        MicRecording(Tape.newFile(), SAMPLE_RATE, comment).let {
+            Tape.recording = it
+            recording = it
+        }
+    }
+    LaunchedEffect(recording) {
+        val rec = recording ?: return@LaunchedEffect
+        while (true) {
+            recorded = rec.seconds
+            if (rec.full) {
+                stopRecording()
+                break
+            }
+            delay(250)
+        }
+    }
+    val close = {
+        stopRecording()
+        onDismiss()
     }
 
     val reading = hz?.let { tunerReading(it, tuning, locked, previous, referenceA.toDouble()) }
@@ -179,11 +276,11 @@ fun TunerDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        onDismissRequest = close,
+        confirmButton = { TextButton(onClick = close) { Text("Done") } },
         title = { Text("Tuner") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = other == null, onClick = { other = null }, label = { Text("Guitar") })
                     for (instrument in TunerInstruments.all) {
@@ -256,10 +353,82 @@ fun TunerDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 onReferenceA?.let { ReferencePitch(referenceA, it) }
+                if (input != null && (onThresholdDb != null || saver != null)) {
+                    var open by rememberSaveable { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Microphone", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            listOfNotNull(
+                                "sensitivity $thresholdDb dB".takeIf { onThresholdDb != null },
+                                recording?.let { "● recording ${clock(recorded)}" },
+                            ).joinToString("  ·  "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (recording != null) Off else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(if (open) "  ▴" else "  ▾", style = MaterialTheme.typography.titleSmall)
+                    }
+                    if (open) {
+                        onThresholdDb?.let { Sensitivity(thresholdDb, loudest, it) }
+                        if (saver != null) RecordSwitch(recording != null, recorded) { on -> if (on) startRecording() else stopRecording() }
+                    }
+                }
             }
         },
     )
 }
+
+/**
+ * The tuner's sensitivity: how far a sound must stand over the room's noise to be read as a note,
+ * with how far the loudest sound of the last moment stood ([loudestDb]), so it can be set just
+ * over a noisy room's.
+ */
+@Composable
+private fun Sensitivity(thresholdDb: Int, loudestDb: Double?, onChange: (Int) -> Unit) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Sensitivity", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "$thresholdDb dB over the noise",
+                style = MaterialTheme.typography.labelMedium, color = quiet,
+            )
+        }
+        // More sensitive to the right: a lower threshold.
+        Slider(
+            value = -thresholdDb.toFloat(),
+            onValueChange = { onChange(-it.roundToInt()) },
+            valueRange = -MAX_TUNER_THRESHOLD_DB.toFloat()..-MIN_TUNER_THRESHOLD_DB.toFloat(),
+            steps = (MAX_TUNER_THRESHOLD_DB - MIN_TUNER_THRESHOLD_DB) / 3 - 1,
+        )
+        Row {
+            Text("Ignores more noise", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = quiet)
+            Text("Hears quieter notes", style = MaterialTheme.typography.bodySmall, color = quiet)
+        }
+        Text(
+            "Loudest sound now: " + (loudestDb?.let { "${it.roundToInt()} dB over the noise" } ?: "–"),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (loudestDb != null && loudestDb >= thresholdDb) InTune else quiet,
+        )
+    }
+}
+
+/** Records what the tuner hears to a WAV file, offered to save when switched off. */
+@Composable
+private fun RecordSwitch(on: Boolean, seconds: Double, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Record the microphone", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                if (on) "Recording ${clock(seconds)} (up to ${MicRecording.MAX_SECONDS / 60} min): switch off to save it"
+                else "Saves what the tuner hears as a WAV file. A minute of a noisy room lets the tuner be tested on that room's noise.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = on, onCheckedChange = onChange)
+    }
+}
+
+private fun clock(seconds: Double) = "%d:%02d".format(seconds.toInt() / 60, seconds.toInt() % 60)
 
 /**
  * Concert pitch: A4 in Hz, a hertz at a time or one of the usual ones (432,

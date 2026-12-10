@@ -513,4 +513,24 @@ class PitchTest {
         }
         assertTrue("E2 after $first s", first < 0.3)
     }
+
+    @Test fun `the sensitivity sets how far over the noise a note must stand`() {
+        // A quiet low E over the hiss: the detector says how far its loudest partial stood.
+        val x = pluck(hz(40), 1.1e-4, peakDbfs = -60.0, noiseDbfs = -95.0)
+        val detector = PitchDetector()
+        assertTrue(detector.detect(x, rate) != null)
+        val margin = detector.marginDb
+        assertTrue("$margin dB over the noise", margin > PitchDetector.OVER_FLOOR_DB)
+        assertTrue("a little less needed", detector.detect(x, rate, overFloorDb = margin - 1) != null)
+        assertNull("a little more needed", detector.detect(x, rate, overFloorDb = margin + 1))
+        assertTrue("still measured", abs(detector.marginDb - margin) < 1e-9)
+        assertNull("nothing to measure in silence", PitchDetector().apply { detect(FloatArray(length), rate) }.marginDb.takeUnless { it.isNaN() })
+
+        // The tracker's setting: set beyond what the note reaches, it isn't shown.
+        val deaf = PitchTracker(rate).apply { overFloorDb = 70.0 }
+        deaf.feed(room())
+        deaf.feed(pluck(hz(40), 1.1e-4, seconds = 1.0, peakDbfs = -45.0))
+        assertNull(deaf.hz)
+        assertTrue("heard, but under 70 dB over the noise: ${deaf.marginDb}", deaf.marginDb < 70.0)
+    }
 }

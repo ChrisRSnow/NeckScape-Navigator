@@ -30,6 +30,9 @@ class AndroidAudioInput(
     @Volatile private var running = false
     private var thread: Thread? = null
 
+    @Volatile override var description = ""
+        private set
+
     override fun start(sampleRate: Int, onBlock: (FloatArray, Int) -> Unit, onError: (String) -> Unit) {
         askPermission { granted ->
             if (granted) record(sampleRate, onBlock, onError)
@@ -65,11 +68,12 @@ class AndroidAudioInput(
         thread = Thread({
             val block = FloatArray(1024)
             recorder.startRecording()
-            if (debug) {
-                val routed = recorder.routedDevice
-                val address = if (Build.VERSION.SDK_INT >= 28) routed?.address else null
-                Log.i(AndroidTunerLog.TAG, "source\t${SOURCES.entries.firstOrNull { it.value == opened }?.key ?: opened}\t${address ?: routed?.productName ?: ""}")
-            }
+            val routed = recorder.routedDevice
+            val address = if (Build.VERSION.SDK_INT >= 28) routed?.address else null
+            val source = SOURCES.entries.firstOrNull { it.value == opened }?.key ?: "$opened"
+            val mic = address?.takeIf { it.isNotEmpty() } ?: routed?.productName?.toString().orEmpty()
+            description = "${Build.MANUFACTURER} ${Build.MODEL}, $source source" + if (mic.isNotEmpty()) ", $mic microphone" else ""
+            if (debug) Log.i(AndroidTunerLog.TAG, "source\t$source\t$mic")
             while (running) {
                 val n = recorder.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
                 if (n > 0) onBlock(block, n)

@@ -72,6 +72,11 @@ enum class LabelMode { Notes, Intervals }
 const val MIN_REFERENCE_A = 415
 const val MAX_REFERENCE_A = 466
 
+/** The tuner's sensitivity: how far a sound must stand over the room's noise to be a note, dB. */
+const val TUNER_THRESHOLD_DB = 30
+const val MIN_TUNER_THRESHOLD_DB = 15
+const val MAX_TUNER_THRESHOLD_DB = 45
+
 const val MIN_TEMPO = 40
 const val MAX_TEMPO = 240
 
@@ -107,6 +112,8 @@ data class UiState(
     val instrument: Instrument = Instrument.Acoustic,
     /** Concert pitch: A4 in Hz, for playback and the tuner (orchestras use 442, period ensembles 415). */
     val referenceA: Int = 440,
+    /** The tuner's sensitivity: how far a sound must stand over the room's noise to be read as a note, dB. */
+    val tunerThresholdDb: Int = TUNER_THRESHOLD_DB,
     val leftHanded: Boolean = false,
     val diatonicSevenths: Boolean = false,
     /** Index into the voicing list, or -1 to show every chord tone. */
@@ -402,6 +409,7 @@ class NeckScapeViewModel : ViewModel() {
     fun pickKeyChord(degree: Int) = edit { copy(keyChord = if (keyChord == degree) -1 else degree, cagedPick = -1) }
 
     fun setReferenceA(hz: Int) = edit { copy(referenceA = hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A)) }
+    fun setTunerThresholdDb(db: Int) = edit { copy(tunerThresholdDb = db.coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB)) }
 
     fun selectTuning(index: Int) = edit { copy(tuningIndex = index, customTuning = null) }
 

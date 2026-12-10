@@ -566,6 +566,8 @@ fun NeckScapeScreen(vm: NeckScapeViewModel = viewModel()) {
         neckName = if (state.customTuning != null) "Custom tuning" else state.baseTuning.name,
         referenceA = state.referenceA,
         onReferenceA = vm::setReferenceA,
+        thresholdDb = state.tunerThresholdDb,
+        onThresholdDb = vm::setTunerThresholdDb,
     ) { showTuner = false }
     if (showTuningEditor) TuningEditor(state, vm) { showTuningEditor = false }
 }
