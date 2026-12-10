@@ -147,6 +147,8 @@ fun TunerDialog(
     onReferenceA: ((Int) -> Unit)? = null,
     thresholdDb: Int = TUNER_THRESHOLD_DB,
     onThresholdDb: ((Int) -> Unit)? = null,
+    ignoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
+    onIgnoreRoomTones: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val input = LocalAudioInput.current
@@ -161,9 +163,14 @@ fun TunerDialog(
     // How far the loudest sound of the last quarter second stood over the noise, for setting the sensitivity.
     val loudness = remember { MutableStateFlow<Double?>(null) }
     val loudest by loudness.collectAsState()
+    // The room's steady tones the tracker has measured, to the hertz.
+    val roomTones = remember { MutableStateFlow<List<Int>>(emptyList()) }
+    val tones by roomTones.collectAsState()
     val threshold by rememberUpdatedState(thresholdDb)
+    val ignore by rememberUpdatedState(ignoreRoomTones)
     val listening = remember { AtomicReference<PitchTracker?>(null) }
     LaunchedEffect(thresholdDb) { listening.get()?.overFloorDb = thresholdDb.toDouble() }
+    LaunchedEffect(ignoreRoomTones) { listening.get()?.ignoreRoomTones = ignoreRoomTones }
     // The neck's own tuning unless another instrument is picked (they're for the tuner only).
     var other by remember { mutableStateOf<Tuning?>(null) }
     val tuning = other ?: neck
@@ -190,7 +197,10 @@ fun TunerDialog(
     // Only while the app is on screen: the microphone stops in the background.
     val log = LocalTunerLog.current
     LifecycleStartEffect(input, lowestHz) {
-        val tracker = PitchTracker(SAMPLE_RATE, lowestHz).apply { overFloorDb = threshold.toDouble() }
+        val tracker = PitchTracker(SAMPLE_RATE, lowestHz).apply {
+            overFloorDb = threshold.toDouble()
+            this.ignoreRoomTones = ignore
+        }
         listening.set(tracker)
         problem.value = null
         if (log != null && input != null) {
@@ -211,6 +221,7 @@ fun TunerDialog(
             sinceShown += count
             if (sinceShown >= SAMPLE_RATE / 4) {
                 loudness.value = loudestNow.takeUnless { it.isNaN() }
+                roomTones.value = tracker.roomTones.map { it.roundToInt() }.distinct()
                 loudestNow = Double.NaN
                 sinceShown = 0
             }
@@ -222,6 +233,7 @@ fun TunerDialog(
             heard.value = null
             settled.value = false
             loudness.value = null
+            roomTones.value = emptyList()
         }
     }
 
@@ -242,6 +254,7 @@ fun TunerDialog(
             input?.description.orEmpty(),
             "listening for $tuningName",
             "sensitivity $thresholdDb dB",
+            if (ignoreRoomTones) "room tones ignored" else "",
             "started " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")),
         ).filter { it.isNotEmpty() }.joinToString("; ")
         MicRecording(Tape.newFile(), SAMPLE_RATE, comment).let {
@@ -353,13 +366,17 @@ fun TunerDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 onReferenceA?.let { ReferencePitch(referenceA, it) }
-                if (input != null && (onThresholdDb != null || saver != null)) {
+                // Recording the microphone is a debug build's tool, for testing the tuner on a room's noise.
+                val canRecord = saver != null && log != null
+                if (input != null && (onThresholdDb != null || onIgnoreRoomTones != null || canRecord)) {
                     var open by rememberSaveable { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Microphone", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                         Text(
                             listOfNotNull(
-                                "sensitivity $thresholdDb dB".takeIf { onThresholdDb != null },
+                                (if (ignoreRoomTones && onIgnoreRoomTones != null) "$thresholdDb dB" else "sensitivity $thresholdDb dB")
+                                    .takeIf { onThresholdDb != null },
+                                "ignoring room tones".takeIf { ignoreRoomTones && onIgnoreRoomTones != null },
                                 recording?.let { "● recording ${clock(recorded)}" },
                             ).joinToString("  ·  "),
                             style = MaterialTheme.typography.bodySmall,
@@ -369,7 +386,8 @@ fun TunerDialog(
                     }
                     if (open) {
                         onThresholdDb?.let { Sensitivity(thresholdDb, loudest, it) }
-                        if (saver != null) RecordSwitch(recording != null, recorded) { on -> if (on) startRecording() else stopRecording() }
+                        onIgnoreRoomTones?.let { RoomTonesSwitch(ignoreRoomTones, tones, it) }
+                        if (canRecord) RecordSwitch(recording != null, recorded) { on -> if (on) startRecording() else stopRecording() }
                     }
                 }
             }
@@ -411,6 +429,35 @@ private fun Sensitivity(thresholdDb: Int, loudestDb: Double?, onChange: (Int) ->
         )
     }
 }
+
+/**
+ * Whether the room's steady tones (hum, a fan, a light's buzz), which the tuner measures between notes
+ * all the time, are left out of what it reads; with the ones it has [heard], in Hz.
+ */
+@Composable
+private fun RoomTonesSwitch(on: Boolean, heard: List<Int>, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("Ignore the room's steady tones", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                when {
+                    heard.isEmpty() -> "None heard"
+                    heard.size <= SHOWN_TONES -> "Heard: ${heard.joinToString(", ")} Hz"
+                    else -> "Heard: ${heard.take(SHOWN_TONES).joinToString(", ")} Hz and ${heard.size - SHOWN_TONES} more"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (heard.isNotEmpty() && on) InTune else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "Hum, fans and lights, measured between notes. Switched on, they're left out unless a string is louder at the same pitch.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Switch(checked = on, onCheckedChange = onChange)
+    }
+}
+
+private const val SHOWN_TONES = 6
 
 /** Records what the tuner hears to a WAV file, offered to save when switched off. */
 @Composable

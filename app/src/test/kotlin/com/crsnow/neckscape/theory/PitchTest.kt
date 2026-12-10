@@ -533,4 +533,58 @@ class PitchTest {
         assertNull(deaf.hz)
         assertTrue("heard, but under 70 dB over the noise: ${deaf.marginDb}", deaf.marginDb < 70.0)
     }
+
+    @Test fun `a room tone is left out unless a partial is much louder there`() {
+        // A steady G3 buzz (three harmonics) at −60 dBFS over the hiss: a note, unless they're the room's tones.
+        val random = Random(14)
+        fun g3(dbfs: Double) = FloatArray(length) { i ->
+            val phase = 2 * PI * hz(55) * i / rate
+            (10.0.pow(dbfs / 20) * (sin(phase) + 0.6 * sin(2 * phase) + 0.4 * sin(3 * phase)) +
+                10.0.pow(-85 / 20.0) * sqrt(12.0) * (random.nextDouble() - 0.5)).toFloat()
+        }
+        val detector = PitchDetector()
+        assertEquals(hz(55), detector.detect(g3(-60.0), rate)!!.hz, 0.01)
+        val tones = detector.heardPeaks.filter { it.db > -80 }
+        assertEquals("${tones.map { it.hz }}", 3, tones.size)
+        assertNull("the room's", detector.detect(g3(-60.0), rate, roomTones = tones))
+        assertEquals("still heard, for learning", 3, detector.heardPeaks.count { it.db > -80 })
+        assertNull("not much louder", detector.detect(g3(-56.0), rate, roomTones = tones))
+        assertEquals("a string ${PitchDetector.ROOM_TONE_DB} dB louder there is kept", hz(55), detector.detect(g3(-50.0), rate, roomTones = tones)!!.hz, 0.01)
+    }
+
+    @Test fun `the room's steady tones are learned between notes and kept through them, not a fading one`() {
+        // Mains hum at 100 and 150 Hz and a fan's 118 Hz, as loud as a quiet note, and a tone at 330 Hz
+        // fading 6 dB a second (a string dying away); then a low E plucked over it all.
+        val random = Random(13)
+        val hiss = 10.0.pow(-85 / 20.0) * sqrt(12.0)
+        val hum = 10.0.pow(-70 / 20.0)
+        val x = FloatArray(6 * rate) { i ->
+            val t = i.toDouble() / rate
+            (hum * (sin(2 * PI * 100 * t) + 0.6 * sin(2 * PI * 150 * t + 1) + 0.7 * sin(2 * PI * 118 * t + 2)) +
+                10.0.pow((-60 - 6 * t) / 20) * sin(2 * PI * 330 * t) + hiss * (random.nextDouble() - 0.5)).toFloat()
+        }
+        val pluckAt = 3 * rate
+        val e = pluck(hz(40), 1.1e-4, seconds = 3.0, peakDbfs = -40.0, noiseDbfs = -120.0)
+        for (i in e.indices) x[pluckAt + i] += e[i]
+        val tracker = PitchTracker(rate).apply { ignoreRoomTones = true }
+        fun feed(from: Double, to: Double) {
+            for (start in (from * rate).toInt() until (to * rate).toInt() step 1024) tracker.feed(x.copyOfRange(start, start + 1024))
+        }
+        feed(0.0, 0.5)
+        assertTrue("not steady for long enough yet: ${tracker.roomTones}", tracker.roomTones.isEmpty())
+        feed(0.5, 3.0)
+        val learned = tracker.roomTones
+        assertEquals("$learned", 3, learned.size)
+        for ((tone, f) in learned.zip(listOf(100.0, 118.0, 150.0))) assertEquals(f, tone, 0.5)
+        assertNull(tracker.hz)
+        var sure = 0
+        for (start in pluckAt until pluckAt + 2 * rate step 1024) {
+            tracker.feed(x.copyOfRange(start, start + 1024))
+            val heard = tracker.hz ?: continue
+            assertTrue("$heard Hz", abs(cents(heard, hz(40))) < if (tracker.sure) 2.0 else 10.0)
+            if (tracker.sure) sure++
+        }
+        assertTrue("settled on E2 for $sure readings", sure > 30)
+        assertEquals("kept through the note", learned, tracker.roomTones)
+    }
 }

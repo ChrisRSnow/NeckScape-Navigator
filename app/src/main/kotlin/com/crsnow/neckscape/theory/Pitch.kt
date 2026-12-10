@@ -61,8 +61,9 @@ class PitchDetector(val frame: Int = FRAME) {
     private val earlierIm = DoubleArray(frame)
     private val db = DoubleArray(frame / 2 + 1)
 
-    private class Peak(val hz: Double, val db: Double) {
-        val amp = 10.0.pow(db / 20)
+    /** A peak in the spectrum: its frequency, and its level in dBFS. */
+    class Peak(val hz: Double, val db: Double) {
+        internal val amp = 10.0.pow(db / 20)
     }
 
     /** Whether the last [detect] found a note only just starting (and so gave no pitch yet). */
@@ -77,16 +78,26 @@ class PitchDetector(val frame: Int = FRAME) {
         private set
 
     /**
+     * The peaks the last [detect] found, loudest first, before any room tones were left out: what
+     * [RoomTones] learns from. Empty when it saw a note only just starting.
+     */
+    var heardPeaks: List<Peak> = emptyList()
+        private set
+
+    /**
      * The pitch at the end of [samples] (−1..1, at least [span] of them), between
      * [minHz] and [maxHz], or null if nothing stands [overFloorDb] over the noise. [stiffness]
-     * is the string's B if already known, for a frame with too few partials to fit it.
+     * is the string's B if already known, for a frame with too few partials to fit it. Peaks at
+     * one of the [roomTones] are left out, unless [ROOM_TONE_DB] louder than it: a partial there.
      */
     fun detect(
         samples: FloatArray, sampleRate: Int, minHz: Double = MIN_HZ, maxHz: Double = MAX_HZ,
         gateDbfs: Double = GATE_DBFS, stiffness: Double = 0.0, overFloorDb: Double = OVER_FLOOR_DB,
+        roomTones: List<Peak> = emptyList(),
     ): Pitch? {
         require(samples.size >= span) { "need $span samples, had ${samples.size}" }
         marginDb = Double.NaN
+        heardPeaks = emptyList()
         onset = starting(samples)
         if (onset) return null
         spectrum(samples, samples.size - frame, re, im)
@@ -101,7 +112,10 @@ class PitchDetector(val frame: Int = FRAME) {
         localFloor(kMin, kMax, floor)
         // Under the lowest note (less a semitone) a peak is rumble, hum or handling noise: left in, its
         // spacing to the partials makes candidates, and it fills a wrong fundamental's harmonics.
-        val peaks = peaks(kMin, kMax, binHz).filter { it.hz >= minHz * LOW_MARGIN }
+        heardPeaks = peaks(kMin, kMax, binHz).filter { it.hz >= minHz * LOW_MARGIN }
+        val peaks = if (roomTones.isEmpty()) heardPeaks else heardPeaks.filterNot { p ->
+            roomTones.any { abs(p.hz - it.hz) <= ROOM_TONE_BINS * binHz && p.db < it.db + ROOM_TONE_DB }
+        }
         val loudest = peaks.firstOrNull() ?: return null
         // Against the floor around it, not the whole spectrum's median: that also holds back a frame a pluck
         // has only just filled, its partials smeared into the bins beside them, which read was often wrong.
@@ -428,6 +442,84 @@ class PitchDetector(val frame: Int = FRAME) {
         val FLOOR_BAND_RATIO = 2.0.pow(1.0 / 3)
         const val FLOOR_PERCENTILE = 0.2
         const val FLOOR_OFFSET_DB = 4.5
+        /** A peak this close to a room tone (in bins) is the tone, unless [ROOM_TONE_DB] louder. */
+        const val ROOM_TONE_BINS = 0.75
+        const val ROOM_TONE_DB = 6.0
+    }
+}
+
+/**
+ * The room's steady tones: mains hum, a fan, a fridge, a light's buzz. A peak is one once it has
+ * held its pitch (within half a bin) and its level (within [STEADY_DB]) through [LEARN_FRAMES]
+ * analyses of nothing but the room, heard in most of them. A string dying away isn't one: its
+ * level falls. Tones are kept through notes (nothing is learned while one sounds), and dropped
+ * once missing from the room for about half a second.
+ */
+class RoomTones {
+    private class Track(var hz: Double, var db: Double) {
+        /** Analyses it was heard in, less [MISS] for each it wasn't, up to [MOST]. */
+        var count = 1
+        /** Its level over its first few analyses, and how many of them. */
+        var first = db
+        var heard = 1
+    }
+
+    private val tracks = ArrayList<Track>()
+
+    /** The tones learned so far, at their pitch and usual level. */
+    var tones: List<PitchDetector.Peak> = emptyList()
+        private set
+
+    /** Learns from one analysis of the room alone: its [peaks], from a frame whose bins are [binHz] wide. */
+    fun hear(peaks: List<PitchDetector.Peak>, binHz: Double) {
+        val matched = BooleanArray(tracks.size)
+        val fresh = ArrayList<Track>()
+        for (p in peaks) {
+            var best = -1
+            var bestApart = TRACK_BINS * binHz
+            for (i in tracks.indices) {
+                val apart = abs(tracks[i].hz - p.hz)
+                if (!matched[i] && apart <= bestApart) {
+                    best = i
+                    bestApart = apart
+                }
+            }
+            if (best < 0) {
+                if (tracks.size + fresh.size < MAX_TRACKS) fresh += Track(p.hz, p.db)
+                continue
+            }
+            matched[best] = true
+            val t = tracks[best]
+            t.hz += (p.hz - t.hz) * FOLLOW
+            t.db += (p.db - t.db) * FOLLOW
+            if (t.heard < FIRST) t.first += (p.db - t.first) / ++t.heard
+            t.count = minOf(MOST, t.count + 1)
+            // Rising or falling: not steady, so start again from here.
+            if (abs(t.db - t.first) > STEADY_DB) {
+                t.first = t.db
+                t.heard = 1
+                t.count = 1
+            }
+        }
+        for (i in tracks.indices.reversed()) if (!matched[i]) {
+            tracks[i].count -= MISS
+            if (tracks[i].count < 0) tracks.removeAt(i)
+        }
+        tracks += fresh
+        tones = tracks.filter { it.count >= LEARN_FRAMES }.map { PitchDetector.Peak(it.hz, it.db) }
+    }
+
+    companion object {
+        /** About a second of the room at 44.1 kHz, each analysis 46 ms apart. */
+        const val LEARN_FRAMES = 20
+        const val MOST = 60
+        /** So a tone must be heard in over three analyses in four to count. */
+        const val MISS = 3
+        const val TRACK_BINS = 0.5
+        const val STEADY_DB = 3.0
+        const val FOLLOW = 0.2
+        const val FIRST = 4
+        const val MAX_TRACKS = 200
     }
 }
 
@@ -444,7 +536,8 @@ class PitchDetector(val frame: Int = FRAME) {
  * detection slips), or it's the first since the detector saw a pluck start; the
  * frequency shown is the median of the last few, and goes blank after a moment
  * of silence. A sound no louder than the room can't start a reading or change
- * the note, only carry on the one shown: see [settle].
+ * the note, only carry on the one shown: see [settle]. Between notes it learns the
+ * room's steady tones ([RoomTones]), which are left out when [ignoreRoomTones].
  */
 class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
     private val detector = PitchDetector(PitchDetector.frameFor(lowestHz))
@@ -474,6 +567,19 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
 
     /** How far the latest frame's loudest peak stood over the noise around it, in dB (NaN for none): see [overFloorDb]. */
     val marginDb: Double get() = detector.marginDb
+
+    /** The room's steady tones, learned all the time between notes: see [RoomTones]. */
+    private val room = RoomTones()
+
+    /**
+     * Whether the room's steady tones are left out of what's read, unless a string is much louder at
+     * the same pitch. May be changed from any thread while samples are fed.
+     */
+    @Volatile var ignoreRoomTones = false
+
+    /** The room's steady tones heard so far, in Hz, lowest first. */
+    @Volatile var roomTones: List<Double> = emptyList()
+        private set
 
     /**
      * Whether [hz] is settled: the last [SURE_READINGS] readings agree within [SURE_CENTS], the latest
@@ -557,7 +663,8 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
         }
         val known = hz?.let { stiffness[noteOf(it)] }?.sorted()?.let { it[it.size / 2] } ?: 0.0
         val overFloor = overFloorDb
-        val pitch = detector.detect(latest, sampleRate, minHz = minHz, stiffness = known, overFloorDb = overFloor).let { long ->
+        val ignore = if (ignoreRoomTones) room.tones else emptyList()
+        val pitch = detector.detect(latest, sampleRate, minHz = minHz, stiffness = known, overFloorDb = overFloor, roomTones = ignore).let { long ->
             // A low instrument's long frame (to part a low note's close partials) is slow to follow a string
             // being turned, and loses a fading one. Once it has found the note, the usual frame, looking only
             // a semitone either side, reads it instead; not at a pluck, nor when the long frame hears another.
@@ -565,7 +672,7 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
             if (follow == null || followed == null || current == null || detector.onset ||
                 (long != null && abs(cents(long.hz, current)) > OUTLIER_CENTS)) return@let long
             latest.copyInto(followed, 0, latest.size - followed.size, latest.size)
-            follow.detect(followed, sampleRate, minHz = current / SEMITONE, maxHz = current * SEMITONE, stiffness = known, overFloorDb = overFloor)
+            follow.detect(followed, sampleRate, minHz = current / SEMITONE, maxHz = current * SEMITONE, stiffness = known, overFloorDb = overFloor, roomTones = ignore)
                 ?.takeIf { abs(cents(it.hz, current)) <= OUTLIER_CENTS } ?: long
         }
         heard = pitch
@@ -575,6 +682,11 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
         // or change it, unless a pluck has just begun: the room's hum and rumble, heard between notes and
         // as a note dies away, would show as a wrong note for a moment.
         val quiet = hopDb < roomDb + ROOM_DB
+        // Nothing but the room: no note shown, none starting, nothing louder than the room.
+        if (hz == null && quiet && !plucked) {
+            room.hear(detector.heardPeaks, sampleRate.toDouble() / detector.frame)
+            roomTones = room.tones.map { it.hz }.sorted()
+        }
         if (pitch == null || (quiet && !plucked && hz.let { it == null || abs(cents(pitch.hz, it)) > OUTLIER_CENTS })) {
             if (++misses >= SILENCE_FRAMES) {
                 recent.clear()

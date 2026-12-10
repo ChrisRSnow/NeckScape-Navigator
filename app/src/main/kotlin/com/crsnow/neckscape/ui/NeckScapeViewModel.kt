@@ -77,6 +77,9 @@ const val TUNER_THRESHOLD_DB = 30
 const val MIN_TUNER_THRESHOLD_DB = 15
 const val MAX_TUNER_THRESHOLD_DB = 45
 
+/** Whether the tuner leaves out the room's steady tones (hum, a fan, a light's buzz) unless a string is much louder there. */
+const val TUNER_IGNORE_ROOM_TONES = true
+
 const val MIN_TEMPO = 40
 const val MAX_TEMPO = 240
 
@@ -114,6 +117,8 @@ data class UiState(
     val referenceA: Int = 440,
     /** The tuner's sensitivity: how far a sound must stand over the room's noise to be read as a note, dB. */
     val tunerThresholdDb: Int = TUNER_THRESHOLD_DB,
+    /** Whether the tuner leaves out the room's steady tones it has measured. */
+    val tunerIgnoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
     val leftHanded: Boolean = false,
     val diatonicSevenths: Boolean = false,
     /** Index into the voicing list, or -1 to show every chord tone. */
@@ -410,6 +415,7 @@ class NeckScapeViewModel : ViewModel() {
 
     fun setReferenceA(hz: Int) = edit { copy(referenceA = hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A)) }
     fun setTunerThresholdDb(db: Int) = edit { copy(tunerThresholdDb = db.coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB)) }
+    fun setTunerIgnoreRoomTones(ignore: Boolean) = edit { copy(tunerIgnoreRoomTones = ignore) }
 
     fun selectTuning(index: Int) = edit { copy(tuningIndex = index, customTuning = null) }
 

@@ -20,7 +20,9 @@ import kotlin.math.pow
  *
  * (-Pneckscape.corpus.conditions=studio,phone picks conditions; -Pneckscape.corpus.sensitivity=<dB>
  * sets the tracker's [PitchTracker.overFloorDb]; -Pneckscape.corpus.noise=<file> takes another room's
- * noise for the phone conditions, such as a WAV from the tuner's Record the microphone.)
+ * noise for the phone conditions, such as a WAV from the debug build's Record the microphone;
+ * -Pneckscape.corpus.lead=<s> gives every note that long of its room first, time to learn the room's
+ * steady tones; -Pneckscape.corpus.roomtones=ignore sets [PitchTracker.ignoreRoomTones].)
  *
  * Each note goes through a fresh [PitchTracker] set for its instrument, under each
  * [Condition], and every reading is compared with the measured pitch of the audio it
@@ -34,6 +36,8 @@ class CorpusTest {
     private val rate = 44100
     private val hop = PitchTracker.HOP
     private val sensitivity = System.getProperty("neckscape.corpus.sensitivity")?.toDouble()
+    private val leadSeconds = System.getProperty("neckscape.corpus.lead")?.toDouble()
+    private val ignoreRoomTones = System.getProperty("neckscape.corpus.roomtones") == "ignore"
 
     data class Note(
         val id: String, val split: String, val source: String, val instrument: String, val lowestHz: Double,
@@ -113,7 +117,7 @@ class CorpusTest {
         val clip = readF32(File(dir, "notes/${n.id}.f32"))
         // A second of the recording's own room first (the sound before the pluck, played back and forth),
         // so the tracker starts from the quiet it would have been listening to, not from digital silence.
-        val lead = if (c.lead) rate else 0
+        val lead = leadSeconds?.let { (it * rate).toInt() } ?: if (c.lead) rate else 0
         val room = ((n.onset - 0.05) * rate).toInt().coerceIn(1, clip.size)
         val x = FloatArray(lead + clip.size)
         val gain = c.levelDbfs?.let { 10.0.pow((it - loudestDbfs(clip, (n.onset * rate).toInt())) / 20) } ?: 1.0
@@ -129,6 +133,7 @@ class CorpusTest {
         }
         val tracker = PitchTracker(rate, n.lowestHz)
         sensitivity?.let { tracker.overFloorDb = it }
+        tracker.ignoreRoomTones = ignoreRoomTones
         val readings = ArrayList<Reading>()
         var i = 0
         while (i + hop <= x.size) {

@@ -69,9 +69,13 @@ apps built from the same code.
   Under *Microphone* in the tuner, a sensitivity slider sets how far a sound
   must stand over the room's noise to count as a note (30 dB usually: lower
   hears quieter notes, higher ignores more of a noisy room), beside how far the
-  loudest sound stands right now; and *Record the microphone* saves what the
-  tuner hears as a WAV file (32-bit float, up to 10 minutes) when it's switched
-  off, for testing the tuner on a room's own noise.
+  loudest sound stands right now. Between notes the tuner always measures the
+  room's steady tones (mains hum, a fan, a light's buzz: peaks that hold their
+  pitch and level for about a second) and lists them; *Ignore the room's steady
+  tones*, on unless switched off, leaves them out of what it reads, unless a
+  string is 6 dB louder at the same pitch. In the debug build, *Record the
+  microphone* saves what the tuner hears as a WAV file (32-bit float, up to 10
+  minutes) when it's switched off, for testing the tuner on a room's own noise.
 - **Sound** — tap any fret to hear it; ▶ Play runs the scale up and down in the
   numbered order (tempo slider, 40–240 BPM), or strums the chord. A ring shows
   the note(s) sounding. Stepping to a shape strums it.
@@ -171,9 +175,12 @@ It reports, per instrument, the readings within 3 and 10 cents, the wrong notes,
 blanks, wrong readings in the first moments of a pluck, and the time to settle.
 Results go in `$CORPUS/results/`. Notes are split 70/30 into `dev` and
 `check`: tune on `dev`, and check that `check` agrees. `-Pneckscape.corpus.noise=<file>`
-puts the phone conditions in another room (a WAV saved by the tuner's *Record
-the microphone*, or float32 like `noise-8pro.f32`), and
-`-Pneckscape.corpus.sensitivity=<dB>` scores another sensitivity.
+puts the phone conditions in another room (a WAV saved by the debug build's
+*Record the microphone*, or float32 like `noise-8pro.f32`),
+`-Pneckscape.corpus.sensitivity=<dB>` scores another sensitivity,
+`-Pneckscape.corpus.lead=<s>` gives each note that many seconds of its room
+first (time to learn the room's steady tones), and
+`-Pneckscape.corpus.roomtones=ignore` switches on ignoring them.
 
 ### Testing on a phone
 
