@@ -3,6 +3,7 @@ package com.crsnow.neckscape
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -32,6 +33,7 @@ import com.crsnow.neckscape.ui.LocalFileOpener
 import com.crsnow.neckscape.ui.LocalFileSaver
 import com.crsnow.neckscape.ui.LocalKeepAwake
 import com.crsnow.neckscape.ui.LocalNotePlayer
+import com.crsnow.neckscape.ui.LocalTunerLog
 import com.crsnow.neckscape.ui.NeckScapeScreen
 import com.crsnow.neckscape.ui.NeckScapeTheme
 import com.crsnow.neckscape.ui.NeckScapeViewModel
@@ -94,6 +96,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Debug builds only: what the tuner hears and reads, for testing it (tools/phone_run.py). */
+    private val tunerLog by lazy { if (isDebuggable()) AndroidTunerLog(this) else null }
+
+    private fun isDebuggable() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
     /**
      * While the tuner is open: no screen timeout, and if the screen does go off
      * (power button) waking it shows the tuner straight over the lock screen. Only
@@ -128,6 +135,7 @@ class MainActivity : ComponentActivity() {
                     LocalBridge provides b,
                     LocalAudioInput provides mic,
                     LocalKeepAwake provides ::keepAwake,
+                    LocalTunerLog provides tunerLog,
                 ) {
                     NeckScapeScreen(vm)
                 }

@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -70,6 +71,21 @@ val LocalAudioInput = staticCompositionLocalOf<AudioInput?> { null }
  */
 val LocalKeepAwake = staticCompositionLocalOf<((Boolean) -> Unit)?> { null }
 
+/**
+ * A debug build's record of what the tuner heard and read, so it can be tested on a phone
+ * against known notes played to it (tools/phone_run.py). Null in release builds and on desktop.
+ * [started] and [stopped] come on the main thread, the rest on the microphone's.
+ */
+interface TunerLog {
+    fun started(sampleRate: Int, lowestHz: Double, instrument: String)
+    /** Every block of samples from the microphone, before the tracker sees it. */
+    fun heard(samples: FloatArray, count: Int)
+    fun frame(f: PitchTracker.Frame)
+    fun stopped()
+}
+
+val LocalTunerLog = staticCompositionLocalOf<TunerLog?> { null }
+
 private const val SAMPLE_RATE = 44_100
 private val InTune = Color(0xFF43A047)
 private val Near = Color(0xFFFB8C00)
@@ -100,8 +116,10 @@ fun TunerDialog(
     val input = LocalAudioInput.current
     val player = LocalNotePlayer.current
     val heard = remember { MutableStateFlow<Double?>(null) }
+    val settled = remember { MutableStateFlow(false) }
     val problem = remember { MutableStateFlow<String?>(null) }
     val hz by heard.collectAsState()
+    val sure by settled.collectAsState()
     val error by problem.collectAsState()
     // The neck's own tuning unless another instrument is picked (they're for the tuner only).
     var other by remember { mutableStateOf<Tuning?>(null) }
@@ -127,21 +145,37 @@ fun TunerDialog(
     val lowestHz = 440.0 * 2.0.pow((tuning.midi.min() - 69) / 12.0)
 
     // Only while the app is on screen: the microphone stops in the background.
+    val log = LocalTunerLog.current
     LifecycleStartEffect(input, lowestHz) {
         val tracker = PitchTracker(SAMPLE_RATE, lowestHz)
         problem.value = null
-        input?.start(SAMPLE_RATE, { block, count -> if (tracker.feed(block, count)) heard.value = tracker.hz }) { problem.value = it }
+        if (log != null && input != null) {
+            log.started(SAMPLE_RATE, lowestHz, tuningName)
+            tracker.onFrame = log::frame
+        }
+        input?.start(SAMPLE_RATE, { block, count ->
+            log?.heard(block, count)
+            if (tracker.feed(block, count)) {
+                heard.value = tracker.hz
+                settled.value = tracker.sure
+            }
+        }) { problem.value = it }
         onStopOrDispose {
             input?.stop()
+            if (input != null) log?.stopped()
             heard.value = null
+            settled.value = false
         }
     }
 
     val reading = hz?.let { tunerReading(it, tuning, locked, previous, referenceA.toDouble()) }
-    LaunchedEffect(reading) {
+    // An unsettled reading (the last few disagree, or one was just set aside) is shown dimmed,
+    // and neither ticks a string nor unticks one.
+    val dim = if (sure) 1f else 0.45f
+    LaunchedEffect(reading, sure) {
         if (reading != null) previous = reading.string
         val now = System.nanoTime()
-        if (now >= referenceUntil && tuned.update(reading, now / 1e9)) tunedNow = tuned.strings.toSet()
+        if (now >= referenceUntil && tuned.update(reading?.takeIf { sure }, now / 1e9)) tunedNow = tuned.strings.toSet()
     }
 
     AlertDialog(
@@ -172,9 +206,9 @@ fun TunerDialog(
                     Text(
                         reading?.let { tuning.openNote(it.string) } ?: "–",
                         fontSize = 44.sp, fontWeight = FontWeight.Bold,
-                        color = reading?.let { centsColor(it.stringCents) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = reading?.let { centsColor(it.stringCents).copy(alpha = dim) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Column(Modifier.padding(bottom = 8.dp)) {
+                    Column(Modifier.padding(bottom = 8.dp).alpha(if (reading != null) dim else 1f)) {
                         Text(
                             reading?.let {
                                 val c = it.stringCents.roundToInt()
@@ -194,7 +228,7 @@ fun TunerDialog(
                         )
                     }
                 }
-                CentsMeter(reading?.stringCents)
+                CentsMeter(reading?.stringCents, dim)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = locked == null, onClick = { locked = null }, label = { Text("Auto") })
                     for (s in tuning.midi.indices) {
@@ -249,9 +283,9 @@ fun ReferencePitch(hz: Int, onChange: (Int) -> Unit) {
     }
 }
 
-/** −50 … +50 cents, with the in-tune band shaded and a needle at [cents] (none when nothing's heard). */
+/** −50 … +50 cents, with the in-tune band shaded and a needle at [cents] (none when nothing's heard), [alpha] dimmed. */
 @Composable
-private fun CentsMeter(cents: Double?) {
+private fun CentsMeter(cents: Double?, alpha: Float = 1f) {
     val needle by animateFloatAsState((cents ?: 0.0).coerceIn(-50.0, 50.0).toFloat(), label = "needle")
     val scale = MaterialTheme.colorScheme.onSurfaceVariant
     val track = MaterialTheme.colorScheme.surfaceContainerHighest
@@ -265,7 +299,7 @@ private fun CentsMeter(cents: Double?) {
             drawLine(scale.copy(alpha = if (c == 0) 1f else 0.5f), Offset(x(c.toFloat()), mid + 9.dp.toPx()), Offset(x(c.toFloat()), mid + (if (long) 18 else 14).dp.toPx()), 1.5f.dp.toPx())
         }
         if (cents != null) {
-            val color = centsColor(cents)
+            val color = centsColor(cents).copy(alpha = alpha)
             drawLine(color, Offset(x(needle), 0f), Offset(x(needle), mid + 8.dp.toPx()), 4.dp.toPx())
             drawCircle(color, 6.dp.toPx(), Offset(x(needle), mid))
         }

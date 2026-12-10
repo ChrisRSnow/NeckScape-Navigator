@@ -49,6 +49,33 @@ class PitchTest {
         return FloatArray(out.size) { (out[it] * scale + noise * (random.nextDouble() - 0.5)).toFloat() }
     }
 
+    /**
+     * [seconds] of a quiet room, white noise at [dbfs]: what a tracker hears before the first note, so
+     * it knows the room (a note there from the very start would be the room).
+     */
+    private fun room(seconds: Double = 0.5, dbfs: Double = -85.0, seed: Int = 4): FloatArray {
+        val random = Random(seed)
+        val noise = 10.0.pow(dbfs / 20) * sqrt(12.0)
+        return FloatArray((seconds * rate).toInt()) { (noise * (random.nextDouble() - 0.5)).toFloat() }
+    }
+
+    /** A room's rumble as a phone hears it: white noise through four one-pole low-passes at [cornerHz], [dbfs] RMS. */
+    private fun rumble(n: Int, dbfs: Double, cornerHz: Double, seed: Int = 6): DoubleArray {
+        val random = Random(seed)
+        val a = exp(-2 * PI * cornerHz / rate)
+        val stages = DoubleArray(4)
+        val y = DoubleArray(n) {
+            var x = random.nextDouble() - 0.5
+            for (k in stages.indices) {
+                stages[k] = (1 - a) * x + a * stages[k]
+                x = stages[k]
+            }
+            x
+        }
+        val gain = 10.0.pow(dbfs / 20) / sqrt(y.sumOf { it * it } / n)
+        return DoubleArray(n) { y[it] * gain }
+    }
+
     /** A string-like tone: a fundamental with weaker harmonics (the 2nd strong, as on a guitar), plus noise. */
     private fun tone(f: Double, noise: Double = 0.0, seed: Int = 1): FloatArray {
         val random = Random(seed)
@@ -88,6 +115,7 @@ class PitchTest {
 
     @Test fun `an octave slip for a frame or two doesn't move the reading`() {
         val tracker = PitchTracker(rate)
+        tracker.feed(room())
         var t = 0
         fun play(f: Double, seconds: Double) {
             val block = FloatArray((seconds * rate).toInt()) { i -> (0.3 * sin(2 * PI * f * (t + i).toDouble() / rate)).toFloat() }
@@ -125,6 +153,7 @@ class PitchTest {
 
     @Test fun `the tracker holds steady through noise, follows a new note and goes blank in silence`() {
         val tracker = PitchTracker(rate)
+        tracker.feed(room())
         fun play(f: Double, seconds: Double, glitches: Boolean = false) {
             val n = (seconds * rate).toInt()
             val random = Random(5)
@@ -342,6 +371,7 @@ class PitchTest {
 
     @Test fun `a new pluck takes over from the last note at once, with nothing wrong between`() {
         val tracker = PitchTracker(rate)
+        tracker.feed(room())
         val old = pluck(hz(40), 1.1e-4, seconds = 1.0, peakDbfs = -45.0)
         val new = pluck(hz(45), 1e-4, seconds = 1.0, peakDbfs = -30.0, seed = 2)
         var t = 0.0
@@ -350,12 +380,52 @@ class PitchTest {
             tracker.feed(x.copyOfRange(start, minOf(x.size, start + 1024)))
             t += 1024.0 / rate
             val heard = tracker.hz ?: continue
-            val near = listOf(40, 45).firstOrNull { abs(cents(heard, hz(it))) < 2 }
+            // Settled, it's within 2 cents; just after a pluck it may be a few off, but it's never another note.
+            val near = listOf(40, 45).firstOrNull { abs(cents(heard, hz(it))) < if (tracker.sure) 2.0 else 10.0 }
             assertTrue("$heard Hz at $t s", near != null)
             if (near == 45 && switched.isNaN()) switched = t - 1.0
         }
-        // Waiting for three readings in a row to agree took 0.21 s.
-        assertTrue("took $switched s", switched < 0.18)
+        // The first reading after the pluck takes over (0.21 s in): the frame the pluck has only just
+        // filled is held back, as read it was often the wrong note.
+        assertTrue("took $switched s", switched < 0.25)
+    }
+
+    @Test fun `a steady note is settled, a wavering one isn't`() {
+        fun settledShare(cents: (Double) -> Double): Double {
+            val tracker = PitchTracker(rate, hz(45))
+            val lead = room()
+            tracker.feed(lead)
+            var frames = 0
+            var sure = 0
+            tracker.onFrame = { if (it.sample > lead.size + rate) { frames++; if (it.sure) sure++ } }
+            var phase = 0.0
+            val x = FloatArray(3 * rate) { i ->
+                phase += 2 * PI * hz(45) * 2.0.pow(cents(i.toDouble() / rate) / 1200) / rate
+                (0.2 * sin(phase) + 0.15 * sin(2 * phase) + 0.05 * sin(3 * phase)).toFloat()
+            }
+            tracker.feed(x)
+            return sure.toDouble() / frames
+        }
+        assertEquals("steady", 1.0, settledShare { 0.0 }, 0.0)
+        // A string still swinging after a hard pluck, or a peg being turned: ±15 cents twice a second.
+        val wavering = settledShare { t -> 15 * sin(2 * PI * 2 * t) }
+        assertTrue("wavering, settled ${"%.2f".format(wavering)} of the time", wavering < 0.3)
+    }
+
+    @Test fun `a fading bass string down to three partials keeps its stiffness, so doesn't read sharp`() {
+        // A phone hears a bass E1 without its fundamental; once all but the 2nd to 4th partials have died,
+        // there are too few to fit the string's stiffness, and taken as unstiff it reads 2.5 cents sharp.
+        val b = 4e-4
+        val tracker = PitchTracker(rate, hz(28))
+        tracker.feed(room())
+        tracker.feed(pluck(hz(28), b, seconds = 1.5, partials = 2..40))
+        assertEquals("ringing", 0.0, cents(tracker.hz!!, hz(28)), 0.5)
+        val faded = pluck(hz(28), b, seconds = 2.0, peakDbfs = -45.0, partials = 2..4, seed = 2)
+        tracker.feed(faded)
+        assertEquals("faded", 0.0, cents(tracker.hz!!, hz(28)), 0.5)
+        // Without the stiffness it had: the reading the test guards against.
+        val plain = PitchDetector(PitchDetector.LOW_FRAME).detect(faded.copyOfRange(faded.size - length, faded.size), rate)!!
+        assertTrue("unstiff ${cents(plain.hz, hz(28))}", cents(plain.hz, hz(28)) > 1.5)
     }
 
     @Test fun `the low instruments get the longer frame`() {
@@ -367,16 +437,80 @@ class PitchTest {
     @Test fun `the tracker settles on a quiet, bright low E soon after the pluck and never strays`() {
         for ((midi, b) in listOf(40 to 1.1e-4, 28 to 1.5e-4)) {
             val tracker = PitchTracker(rate, hz(midi))
+            tracker.feed(room())
             val x = pluck(hz(midi), b, seconds = 2.0, peakDbfs = -45.0)
             var settled = Double.NaN
             for (start in x.indices step 1024) {
                 tracker.feed(x.copyOfRange(start, minOf(x.size, start + 1024)))
                 val heard = tracker.hz ?: continue
                 val t = (start + 1024.0) / rate
-                assertEquals("midi $midi at $t s", 0.0, cents(heard, hz(midi)), 1.0)
-                if (settled.isNaN()) settled = t
+                // The first reading or two, from a frame the pluck has only just filled, can be a few cents
+                // off (an onset this abrupt, from silence): shown dimmed until three readings agree.
+                assertEquals("midi $midi at $t s", 0.0, cents(heard, hz(midi)), if (tracker.sure) 1.0 else 10.0)
+                if (settled.isNaN() && tracker.sure) settled = t
             }
             assertTrue("midi $midi settled at $settled s", settled < if (midi < 30) 0.7 else 0.5)
         }
+    }
+
+    @Test fun `a phone's room rumble isn't read as a low note`() {
+        // Rumble far over the hiss above it, as a phone hears a room. Against one median for the whole
+        // spectrum (the hiss), the rumble's own ripples stood out as partials, and a bass tuner read 54-70 Hz.
+        val random = Random(8)
+        val hiss = 10.0.pow(-100 / 20.0) * sqrt(12.0)
+        for (dbfs in listOf(-65.0, -45.0)) for (corner in listOf(40.0, 60.0)) {
+            val low = rumble(length, dbfs, corner)
+            val x = FloatArray(length) { (low[it] + hiss * (random.nextDouble() - 0.5)).toFloat() }
+            val heard = PitchDetector(PitchDetector.LOW_FRAME).detect(x, rate, minHz = hz(28) / sqrt(2.0))
+            assertNull("$dbfs dBFS below $corner Hz: ${heard?.hz}", heard)
+        }
+    }
+
+    @Test fun `a low string being turned is followed as quickly as a guitar string`() {
+        // A cello's G string turned up 30 cents over 0.3 s. The long frame alone took 0.35 s after the
+        // peg stopped to read the new pitch; the guitar's frame takes 0.23 s.
+        val f1 = hz(43)
+        val f2 = f1 * 2.0.pow(30 / 1200.0)
+        val tracker = PitchTracker(rate, hz(36))
+        tracker.feed(room())
+        var phase = 0.0
+        val x = FloatArray((2.5 * rate).toInt()) { i ->
+            val t = i.toDouble() / rate
+            phase += 2 * PI * f1 * 2.0.pow(30 * ((t - 1.0) / 0.3).coerceIn(0.0, 1.0) / 1200) / rate
+            (0.01 * (sin(phase) + 0.6 * sin(2 * phase) + 0.4 * sin(3 * phase) + 0.3 * sin(4 * phase))).toFloat()
+        }
+        var on = Double.NaN
+        for (start in x.indices step 1024) {
+            tracker.feed(x.copyOfRange(start, minOf(x.size, start + 1024)))
+            val t = (start + 1024.0) / rate
+            val near = tracker.hz?.let { abs(cents(it, f2)) < 2 } ?: false
+            if (t > 1.3 && near && on.isNaN()) on = t - 1.3
+            if (t > 1.3 && !near) on = Double.NaN
+        }
+        assertTrue("on the new pitch $on s after the peg stopped", on < 0.28)
+    }
+
+    @Test fun `the room's hum doesn't start a reading or take over from a fading note, but a pluck does`() {
+        // A G2 hum in the room (a fridge, a fan), clear enough to read, then a low E plucked over it that
+        // dies away into it: nothing until the pluck, then only E2, never G2.
+        val random = Random(12)
+        val hiss = 10.0.pow(-85 / 20.0) * sqrt(12.0)
+        val hum = FloatArray(5 * rate) { i ->
+            val phase = 2 * PI * hz(43) * i / rate
+            (10.0.pow(-60 / 20.0) * (sin(phase) + 0.5 * sin(2 * phase) + 0.3 * sin(3 * phase)) + hiss * (random.nextDouble() - 0.5)).toFloat()
+        }
+        val pluckAt = rate
+        val e = pluck(hz(40), 1.1e-4, seconds = 4.0, peakDbfs = -35.0, noiseDbfs = -120.0)
+        for (i in e.indices) hum[pluckAt + i] += e[i]
+        val tracker = PitchTracker(rate)
+        var first = Double.NaN
+        for (start in hum.indices step 1024) {
+            tracker.feed(hum.copyOfRange(start, minOf(hum.size, start + 1024)))
+            val t = (start + 1024.0 - pluckAt) / rate
+            val heard = tracker.hz ?: continue
+            assertTrue("$heard Hz at $t s", t > 0 && abs(cents(heard, hz(40))) < if (tracker.sure) 2.0 else 10.0)
+            if (first.isNaN()) first = t
+        }
+        assertTrue("E2 after $first s", first < 0.3)
     }
 }

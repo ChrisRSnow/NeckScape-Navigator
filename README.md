@@ -55,10 +55,17 @@ apps built from the same code.
   partials on every 2nd, 3rd… harmonic (the rest a body resonance or a string
   ringing along) is the note that many times higher, and a frame the pluck has
   only just reached is skipped rather than read an octave down. Its gate follows the
-  room's noise floor, so the quiet unprocessed microphone is heard; outlier
-  rejection and a median keep the needle steady, and a new pluck takes over at
-  once. It's scored on about 3,000 recorded plucked notes (see *Tuner corpus*
-  below).
+  room's noise floor, measured a third of an octave at a time so that a phone's
+  room rumble isn't taken for partials, and the quiet unprocessed microphone (the
+  bottom one, on a phone with several) is heard; it listens no lower than a
+  tritone under the lowest string. A sound no louder than the room can carry on
+  the note shown but not start or change one, so the room's hum doesn't show
+  between notes or as a note dies away (a tone already sounding when the tuner
+  opens waits for a pluck). On the low instruments a shorter frame follows a
+  note once the long one has found it, so a string being turned reads as quickly
+  as a guitar's. Outlier rejection and a median keep the needle steady, a new
+  pluck takes over at once, and the reading is dimmed until it settles. It's
+  scored on about 3,000 recorded plucked notes (see *Tuner corpus* below).
 - **Sound** — tap any fret to hear it; ▶ Play runs the scale up and down in the
   numbered order (tempo slider, 40–240 BPM), or strums the chord. A ring shows
   the note(s) sounding. Stepping to a shape strums it.
@@ -158,6 +165,30 @@ It reports, per instrument, the readings within 3 and 10 cents, the wrong notes,
 blanks, wrong readings in the first moments of a pluck, and the time to settle.
 Results go in `$CORPUS/results/`. Notes are split 70/30 into `dev` and
 `check`: tune on `dev`, and check that `check` agrees.
+
+### Testing on a phone
+
+`tools/phone_run.py` plays corpus notes over the computer's speakers to the
+debug build on a phone connected over adb, then scores both what the app showed
+and what its microphone heard:
+
+```sh
+$CORPUS/.venv/bin/python -I tools/phone_run.py make $CORPUS run1 --per-group 30   # → $CORPUS/runs/run1/play.wav
+# open the tuner in the debug build (com.crsnow.neckscape.debug), the phone by the speakers
+$CORPUS/.venv/bin/python -I tools/phone_run.py play $CORPUS run1 --system-volume 1.0
+./gradlew :app:testDebugUnitTest --tests '*CorpusTest*' --rerun -Pneckscape.corpus=$CORPUS/runs/run1
+```
+
+The debug build logs every analysis to logcat (tag `NeckScapeTuner`) and, while
+a file `files/record-mic` exists, saves what the microphone hears
+(`AndroidTunerLog`). A chirp at each end lines the recording up with what was
+played. The test then scores `live`, the app's own readings (for the instrument
+the tuner was set to), and `as-heard`, each recorded note replayed through the
+tracker set for its own instrument: one recording scores every later change to
+the detector. Laptop speakers play little below 150 Hz, so the low notes arrive
+without their fundamental. In the debug build, `files/mic-source` (unprocessed,
+voice_recognition, mic or camcorder) and `files/mic-device` (bottom, back) pick
+the microphone, for comparing them.
 
 ## Layout
 

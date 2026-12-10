@@ -23,6 +23,10 @@ import kotlin.math.pow
  * Each note goes through a fresh [PitchTracker] set for its instrument, under each
  * [Condition], and every reading is compared with the measured pitch of the audio it
  * came from. The report is printed and written to <dir>/results/.
+ *
+ * Given a run of tools/phone_run.py instead (its prepared/ has played.txt), the notes are
+ * as a phone heard them over a speaker: `as-heard` replays them as recorded, and `live`
+ * scores what the app itself showed meanwhile (live.tsv, set for the instrument it was on).
  */
 class CorpusTest {
     private val rate = 44100
@@ -36,8 +40,8 @@ class CorpusTest {
         val group get() = "$source $instrument"
     }
 
-    /** How a note reaches the tuner. */
-    data class Condition(val name: String, val levelDbfs: Double?, val micHz: Double?, val noise: Boolean)
+    /** How a note reaches the tuner; [lead]: a second of silence before it (a phone's recording has its room instead). */
+    data class Condition(val name: String, val levelDbfs: Double?, val micHz: Double?, val noise: Boolean, val lead: Boolean = true)
 
     private val conditions = listOf(
         // As recorded: a studio mic, the recording's own level and room.
@@ -59,6 +63,18 @@ class CorpusTest {
         val only = System.getProperty("neckscape.corpus.conditions")?.split(",")?.toSet()
         val out = File(dir.parentFile, "results").apply { mkdirs() }
         val report = StringBuilder()
+        val played = File(dir, "played.txt").takeIf { it.exists() }?.readLines()
+            ?.mapNotNull { line -> line.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }?.toMap()
+        val conditions = if (played == null) this.conditions else listOf(Condition("as-heard", null, null, false, lead = false))
+        if (played != null) {
+            report.append("A phone run: ${played.entries.joinToString(", ") { "${it.key} ${it.value}" }}\n\n")
+            val live = loadLive(dir)
+            val lowest = played.getValue("app_lowest_hz").toDouble()
+            val results = notes.mapNotNull { n -> live[n.id]?.let { score(n.copy(lowestHz = lowest), it, readF32(File(dir, "notes/${n.id}.f32"))) } }
+            val c = Condition("live (the app, set for ${played["app_instrument"]})", null, null, false, lead = false)
+            report.append(summary(c, results)).append('\n')
+            File(out, "live.tsv").writeText(perNote(results))
+        }
         val pool = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors())
         try {
             for (c in conditions) {
@@ -68,6 +84,7 @@ class CorpusTest {
                 report.append(summary(c, results)).append('\n')
                 File(out, "${c.name}.tsv").writeText(perNote(results))
                 File(out, "${c.name}-early.tsv").writeText(earlyReadings(results))
+                File(out, "${c.name}-wrong.tsv").writeText(wrongReadings(results))
             }
         } finally {
             pool.shutdown()
@@ -78,20 +95,29 @@ class CorpusTest {
 
     // ---------------------------------------------------------------- running
 
-    class Reading(val t: Double, val hz: Double?)
+    /** [sure]: whether the tracker called it settled (null where unknown: an older app's log). */
+    class Reading(val t: Double, val hz: Double?, val sure: Boolean? = null)
 
     /** [faded]: for each scored reading, how many dB the note had fallen from its loudest. */
-    class Result(val note: Note, val readings: List<Reading>, val scored: List<Double?>, val early: List<Double?>, val settle: Double?, val faded: List<Double> = emptyList())
+    class Result(
+        val note: Note, val readings: List<Reading>, val scored: List<Double?>, val early: List<Double?>, val settle: Double?,
+        val faded: List<Double> = emptyList(), val wrong: List<Triple<Double, Double, Double>> = emptyList(),
+        val sure: List<Boolean?> = emptyList(),
+    )
 
     private fun run(dir: File, n: Note, c: Condition, noise: FloatArray?): Result {
         val clip = readF32(File(dir, "notes/${n.id}.f32"))
-        val lead = rate  // a second of quiet first, so the tracker starts from nothing
+        // A second of the recording's own room first (the sound before the pluck, played back and forth),
+        // so the tracker starts from the quiet it would have been listening to, not from digital silence.
+        val lead = if (c.lead) rate else 0
+        val room = ((n.onset - 0.05) * rate).toInt().coerceIn(1, clip.size)
         val x = FloatArray(lead + clip.size)
         val gain = c.levelDbfs?.let { 10.0.pow((it - loudestDbfs(clip, (n.onset * rate).toInt())) / 20) } ?: 1.0
         val mic = c.micHz?.let { Biquad.highPass(it, rate) }
-        for (i in clip.indices) {
-            val s = (clip[i] * gain).toFloat()
-            x[lead + i] = mic?.invoke(s) ?: s
+        for (i in x.indices) {
+            val raw = if (i >= lead) clip[i - lead] else (i % (2 * room)).let { k -> clip[if (k < room) k else 2 * room - 1 - k] }
+            val s = (raw * gain).toFloat()
+            x[i] = mic?.invoke(s) ?: s
         }
         if (c.noise && noise != null) {
             val offset = Math.floorMod(n.id.hashCode(), noise.size)
@@ -103,7 +129,7 @@ class CorpusTest {
         while (i + hop <= x.size) {
             tracker.feed(x.copyOfRange(i, i + hop))
             i += hop
-            readings += Reading((i - lead).toDouble() / rate, tracker.hz)
+            readings += Reading((i - lead).toDouble() / rate, tracker.hz, tracker.sure)
         }
         return score(n, readings, clip)
     }
@@ -117,6 +143,7 @@ class CorpusTest {
         val from = n.onset + frame + 2.0 * hop / rate
         val lastValid = n.contour.indices.lastOrNull { !n.contour[it].isNaN() }?.let { n.contourT0 + it * n.contourDt } ?: return Result(n, readings, emptyList(), emptyList(), null)
         val scored = ArrayList<Double?>()
+        val sure = ArrayList<Boolean?>()
         val faded = ArrayList<Double>()
         val early = ArrayList<Double?>()
         val errors = ArrayList<Pair<Double, Double?>>()
@@ -127,6 +154,7 @@ class CorpusTest {
             errors += r.t to err
             if (r.t < from) early += err else {
                 scored += err
+                sure += r.sure
                 val end = (r.t * rate).toInt().coerceIn(2205, clip.size)
                 faded += loudest - levelDbfs(clip, end - 2205, end)
             }
@@ -136,7 +164,12 @@ class CorpusTest {
             val t = errors[k].first
             errors.drop(k).takeWhile { it.first <= t + 0.3 }.all { e -> e.second?.let { abs(it) <= 3 } == true }
         }?.let { errors[it].first - n.onset }
-        return Result(n, readings, scored, early, settle, faded)
+        // Every wrong reading: when, as a ratio to the note, and how far the note had faded by then.
+        val wrong = readings.filter { r -> r.t >= n.onset && r.hz != null && abs(cents(r.hz, n.refHz)) > 50 }.map { r ->
+            val end = (r.t * rate).toInt().coerceIn(2205, clip.size)
+            Triple(r.t - n.onset, r.hz!! / n.refHz, loudest - levelDbfs(clip, end - 2205, end))
+        }
+        return Result(n, readings, scored, early, settle, faded, wrong, sure)
     }
 
     private fun levelDbfs(x: FloatArray, from: Int, to: Int): Double {
@@ -193,11 +226,21 @@ class CorpusTest {
         var notesWithWrong = 0
         val settles = ArrayList<Double>()
         var never = 0
+        /** Scored readings the tracker called settled, and unsettled: [count, within 3 cents, wrong]. */
+        val sure = IntArray(3)
+        val unsure = IntArray(3)
 
         fun add(r: Result) {
             notes++
             var anyWrong = false
-            for (e in r.scored) {
+            for ((k, e) in r.scored.withIndex()) {
+                r.sure.getOrNull(k)?.let { s ->
+                    if (e != null) (if (s) sure else unsure).let { a ->
+                        a[0]++
+                        if (abs(e) <= 3) a[1]++
+                        if (abs(e) > 50) a[2]++
+                    }
+                }
                 readings++
                 when {
                     e == null -> blank++
@@ -237,6 +280,11 @@ class CorpusTest {
         val clear = results.filter { !it.note.ambiguous }
         for ((g, rs) in clear.groupBy { it.note.group }.toSortedMap()) sb.append(Tally().apply { rs.forEach(::add) }.row(g)).append('\n')
         for (split in listOf("dev", "check")) sb.append(Tally().apply { clear.filter { it.note.split == split }.forEach(::add) }.row("all ($split)")).append('\n')
+        Tally().apply { clear.forEach(::add) }.takeIf { it.sure[0] + it.unsure[0] > 0 }?.let { t ->
+            sb.append("settled readings %s%%: within 3c %s%%, wrong %s%%; unsettled: within 3c %s%%, wrong %s%%\n".format(
+                t.pct(t.sure[0], t.sure[0] + t.unsure[0]).trim(), t.pct(t.sure[1], t.sure[0]).trim(), t.pct(t.sure[2], t.sure[0]).trim(),
+                t.pct(t.unsure[1], t.unsure[0]).trim(), t.pct(t.unsure[2], t.unsure[0]).trim()))
+        }
         // Where the wrong readings come: how far the note had faded from its loudest.
         val edges = listOf(10.0, 20.0, 30.0, 40.0, Double.MAX_VALUE)
         val all = IntArray(edges.size)
@@ -283,6 +331,15 @@ class CorpusTest {
         return sb.toString()
     }
 
+    /** Every wrong reading (over 50 cents out), as a ratio to the measured pitch, and how far the note had faded. */
+    private fun wrongReadings(results: List<Result>): String {
+        val sb = StringBuilder("id\tgroup\tlabel_midi\tt\tratio\tfaded_db\n")
+        for (r in results) for ((t, ratio, faded) in r.wrong) {
+            sb.append("${r.note.id}\t${r.note.group}\t${r.note.labelMidi}\t${"%.3f".format(t)}\t${"%.4f".format(ratio)}\t${"%.1f".format(faded)}\n")
+        }
+        return sb.toString()
+    }
+
     /** Every reading in each note's first second, as a ratio to the measured pitch: what the early errors are. */
     private fun earlyReadings(results: List<Result>): String {
         val sb = StringBuilder("id\tgroup\tt\tratio\n")
@@ -316,6 +373,11 @@ class CorpusTest {
             )
         }
     }
+
+    /** What the app showed while each note of a phone run played, from its log. */
+    private fun loadLive(dir: File): Map<String, List<Reading>> =
+        File(dir, "live.tsv").readLines().drop(1).filter { it.isNotBlank() }.map { it.split('\t') }
+            .groupBy({ it[0] }, { Reading(it[1].toDouble(), it.getOrNull(2)?.takeIf(String::isNotEmpty)?.toDouble(), it.getOrNull(3)?.takeIf(String::isNotEmpty)?.let { s -> s == "1" }) })
 
     private fun readF32(f: File): FloatArray {
         val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()

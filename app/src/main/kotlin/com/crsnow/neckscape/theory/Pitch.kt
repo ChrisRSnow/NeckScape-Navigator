@@ -22,10 +22,12 @@ data class Pitch(val hz: Double, val inharmonicity: Double = 0.0, val partials: 
  * Pitch from the harmonic series in the spectrum, not from the waveform's period:
  *
  * - A Hann-windowed FFT of [frame] samples, in dBFS (a full-scale sine is 0 dB).
- *   The noise floor is its median; peaks are the local maxima well above it, each
- *   placed between bins by a parabola, then exactly by how far its phase turned
- *   since a second frame [hop] samples earlier (a phase vocoder: well under a
- *   hundredth of a hertz on a steady tone, where a bin is 5.4 Hz wide).
+ *   Peaks are the local maxima well above the noise floor around them (a phone
+ *   hears the room's rumble far above the hiss higher up), each placed between
+ *   bins by a parabola, then exactly by how far its phase turned since a second
+ *   frame [hop] samples earlier (a phase vocoder: well under a hundredth of a
+ *   hertz on a steady tone, where a bin is 5.4 Hz wide). Peaks under the lowest
+ *   note asked for aren't its partials, and are left out.
  * - The fundamental is the candidate (each strong peak ÷ 1–4, and the spacing of
  *   two of them) whose harmonics best explain the strongest peaks, less a penalty
  *   for each gap below its highest match: an octave up explains only the even
@@ -41,7 +43,7 @@ data class Pitch(val hz: Double, val inharmonicity: Double = 0.0, val partials: 
  *   that won't fit the rest is dropped: a phone hears the room's rumble down
  *   where a low string's fundamental is.
  * - Nothing is reported unless the strongest peak stands [OVER_FLOOR_DB] over the
- *   floor and reaches [GATE_DBFS]: a microphone with no automatic gain is quiet,
+ *   floor around it and reaches [GATE_DBFS]: a microphone with no automatic gain is quiet,
  *   so the gate follows the room rather than a fixed loudness.
  */
 class PitchDetector(val frame: Int = FRAME) {
@@ -68,9 +70,13 @@ class PitchDetector(val frame: Int = FRAME) {
 
     /**
      * The pitch at the end of [samples] (−1..1, at least [span] of them), between
-     * [minHz] and [maxHz], or null if nothing stands clearly over the noise.
+     * [minHz] and [maxHz], or null if nothing stands clearly over the noise. [stiffness]
+     * is the string's B if already known, for a frame with too few partials to fit it.
      */
-    fun detect(samples: FloatArray, sampleRate: Int, minHz: Double = MIN_HZ, maxHz: Double = MAX_HZ, gateDbfs: Double = GATE_DBFS): Pitch? {
+    fun detect(
+        samples: FloatArray, sampleRate: Int, minHz: Double = MIN_HZ, maxHz: Double = MAX_HZ,
+        gateDbfs: Double = GATE_DBFS, stiffness: Double = 0.0,
+    ): Pitch? {
         require(samples.size >= span) { "need $span samples, had ${samples.size}" }
         onset = starting(samples)
         if (onset) return null
@@ -83,11 +89,16 @@ class PitchDetector(val frame: Int = FRAME) {
         for (k in kMin - 2..kMax + 2) db[k] = 10 * log10(re[k] * re[k] + im[k] * im[k] + 1e-30) - fullScale
 
         val floor = noiseFloor(kMin, kMax)
-        val peaks = peaks(kMin, kMax, floor, binHz)
-        val loudest = peaks.firstOrNull()?.db ?: return null
-        if (loudest < floor + OVER_FLOOR_DB || loudest < gateDbfs) return null
+        localFloor(kMin, kMax, floor)
+        // Under the lowest note (less a semitone) a peak is rumble, hum or handling noise: left in, its
+        // spacing to the partials makes candidates, and it fills a wrong fundamental's harmonics.
+        val peaks = peaks(kMin, kMax, binHz).filter { it.hz >= minHz * LOW_MARGIN }
+        val loudest = peaks.firstOrNull() ?: return null
+        // Against the floor around it, not the whole spectrum's median: that also holds back a frame a pluck
+        // has only just filled, its partials smeared into the bins beside them, which read was often wrong.
+        if (loudest.db < local[(loudest.hz / binHz).roundToInt()] + OVER_FLOOR_DB || loudest.db < gateDbfs) return null
         val start = fundamental(peaks, binHz, minHz, maxHz) ?: return null
-        return fit(peaks, start, binHz, top).takeIf { it.hz in minHz..maxHz }
+        return fit(peaks, start, binHz, top, stiffness).takeIf { it.hz in minHz..maxHz }
     }
 
     /**
@@ -117,6 +128,43 @@ class PitchDetector(val frame: Int = FRAME) {
         fft(re, im)
     }
 
+    /** The noise floor at each bin, from [localFloor]. */
+    private val local = DoubleArray(frame / 2 + 1)
+
+    /**
+     * The noise floor around each bin, into [local]: the spectrum in bands a third of an octave wide
+     * (at least [FLOOR_BAND_BINS]), each band's level its [FLOOR_PERCENTILE] plus [FLOOR_OFFSET_DB]
+     * (about where the median of noise alone would be, but not raised by a band full of partials),
+     * a straight line between the bands' middles, and never under the whole spectrum's median, [overall].
+     * Against the one median, a phone's room rumble, 30 dB over the hiss above it, was full of "partials".
+     */
+    private fun localFloor(kMin: Int, kMax: Int, overall: Double) {
+        val edges = ArrayList<Int>()
+        var k = kMin.toDouble()
+        while (k < kMax) {
+            edges += k.toInt()
+            k = maxOf(k + FLOOR_BAND_BINS, k * FLOOR_BAND_RATIO)
+        }
+        edges += kMax + 1
+        val bands = edges.size - 1
+        val middles = DoubleArray(bands) { (edges[it] + edges[it + 1] - 1) / 2.0 }
+        val levels = DoubleArray(bands) { i ->
+            val band = DoubleArray(edges[i + 1] - edges[i]) { db[edges[i] + it] }
+            band.sort()
+            band[(band.size * FLOOR_PERCENTILE).toInt()] + FLOOR_OFFSET_DB
+        }
+        var i = 0  // the first band whose middle isn't below bin j
+        for (j in kMin - 2..kMax + 2) {
+            while (i < bands && middles[i] < j) i++
+            val level = when (i) {
+                0 -> levels[0]
+                bands -> levels[bands - 1]
+                else -> levels[i - 1] + (levels[i] - levels[i - 1]) * (j - middles[i - 1]) / (middles[i] - middles[i - 1])
+            }
+            local[j] = maxOf(overall, level)
+        }
+    }
+
     /** The median level: most bins hold only noise. */
     private fun noiseFloor(kMin: Int, kMax: Int): Double {
         val stride = maxOf(1, (kMax - kMin) / 4096)
@@ -125,12 +173,12 @@ class PitchDetector(val frame: Int = FRAME) {
         return levels[levels.size / 2]
     }
 
-    /** Local maxima over the floor, loudest first, at most [MAX_PEAKS] and none [PEAK_RANGE_DB] under the loudest. */
-    private fun peaks(kMin: Int, kMax: Int, floor: Double, binHz: Double): List<Peak> {
+    /** Local maxima over the [local] floor, loudest first, at most [MAX_PEAKS] and none [PEAK_RANGE_DB] under the loudest. */
+    private fun peaks(kMin: Int, kMax: Int, binHz: Double): List<Peak> {
         val found = ArrayList<Peak>()
         for (k in kMin..kMax) {
             val y = db[k]
-            if (y <= floor + 10 || y <= db[k - 1] || y < db[k + 1] || y < db[k - 2] || y < db[k + 2]) continue
+            if (y <= local[k] + 10 || y <= db[k - 1] || y < db[k + 1] || y < db[k - 2] || y < db[k + 2]) continue
             val a = db[k - 1]
             val c = db[k + 1]
             val curve = a - 2 * y + c
@@ -219,9 +267,10 @@ class PitchDetector(val frame: Int = FRAME) {
     /**
      * The stiff string's f0 and B from its partials, refitted five times, each time
      * taking for each harmonic the peak nearest where the last fit puts it; fitted
-     * afresh from k times as high if it was a whole number k of times too low.
+     * afresh from k times as high if it was a whole number k of times too low. With
+     * too few partials to fit B, the [stiffness] already known is taken.
      */
-    private fun fit(peaks: List<Peak>, start: Double, binHz: Double, top: Double, recheck: Boolean = true): Pitch {
+    private fun fit(peaks: List<Peak>, start: Double, binHz: Double, top: Double, stiffness: Double, recheck: Boolean = true): Pitch {
         var f0 = start
         var b = 0.0
         val matched = arrayOfNulls<Peak>(MAX_HARMONIC + 1)
@@ -241,15 +290,17 @@ class PitchDetector(val frame: Int = FRAME) {
                 f0 = line.first
                 b = line.second
             } else {
-                // Too few partials for a line: their f_h / h, the low ones (least sharpened) weighted most.
+                // Too few partials for a line: their f_h / h, the low ones (least sharpened) weighted most,
+                // unsharpened by the string's stiffness if known (a phone hearing a bass string without its
+                // fundamental, from its 2nd to 4th partials, would read it several cents sharp).
                 var w = 0.0
                 var wf = 0.0
                 for (h in 1..limit) matched[h]?.let {
                     w += it.amp / (h * h)
-                    wf += it.amp / (h * h) * it.hz / h
+                    wf += it.amp / (h * h) * it.hz / (h * sqrt(1 + stiffness * h * h))
                 }
                 if (w > 0) f0 = wf / w
-                b = 0.0
+                b = stiffness
             }
             limit = MAX_HARMONIC
         }
@@ -272,7 +323,7 @@ class PitchDetector(val frame: Int = FRAME) {
                 }
             }
             if (on >= 2 && 2 * off < on && offAmp < SUBHARMONIC_SHARE * (onAmp + offAmp)) {
-                return fit(peaks, f0 * k, binHz, top, recheck = false)
+                return fit(peaks, f0 * k, binHz, top, stiffness, recheck = false)
             }
         }
         val partials = matched.count { it != null }
@@ -358,6 +409,14 @@ class PitchDetector(val frame: Int = FRAME) {
 
         /** The frame for an instrument whose lowest string is at [lowestHz]. */
         fun frameFor(lowestHz: Double) = if (lowestHz < LOW_HZ) LOW_FRAME else FRAME
+
+        /** A semitone: peaks further than this under the lowest note looked for are left out. */
+        const val LOW_MARGIN = 0.94
+        /** [localFloor]'s bands: a third of an octave, and at least this many bins. */
+        const val FLOOR_BAND_BINS = 24
+        val FLOOR_BAND_RATIO = 2.0.pow(1.0 / 3)
+        const val FLOOR_PERCENTILE = 0.2
+        const val FLOOR_OFFSET_DB = 4.5
     }
 }
 
@@ -366,17 +425,19 @@ class PitchDetector(val frame: Int = FRAME) {
  * string is at [lowestHz]. The signal is high-passed below the lowest note
  * (rumble, handling noise, DC), and [PitchDetector] run every [HOP] samples
  * (about 21 times a second at 44.1 kHz) on the latest frame, a longer one for
- * the low instruments, looking no lower than an octave under the lowest string
- * (where two strings ringing together would have a common "fundamental").
+ * the low instruments, looking no lower than a tritone under the lowest string:
+ * room to tune one up from well flat, short of an octave down, where two strings
+ * ringing together have a common "fundamental" and a phone hears the room's rumble.
  * A reading far from the recent ones is an outlier, unless a few in a row agree,
  * which means a new note (more if it's an octave or a fifth away, the usual
  * detection slips), or it's the first since the detector saw a pluck start; the
  * frequency shown is the median of the last few, and goes blank after a moment
- * of silence.
+ * of silence. A sound no louder than the room can't start a reading or change
+ * the note, only carry on the one shown: see [settle].
  */
 class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
     private val detector = PitchDetector(PitchDetector.frameFor(lowestHz))
-    private val minHz = maxOf(PitchDetector.MIN_HZ, lowestHz / 2)
+    private val minHz = maxOf(PitchDetector.MIN_HZ, lowestHz / sqrt(2.0))
     private val highPass = Biquad.highPass(HIGH_PASS_HZ, sampleRate)
     private val ring = FloatArray(detector.span)
     private val latest = FloatArray(detector.span)
@@ -393,7 +454,47 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
     var hz: Double? = null
         private set
 
-    /** Adds samples (−1..1); returns true if [hz] changed. */
+    /**
+     * Whether [hz] is settled: the last [SURE_READINGS] readings agree within [SURE_CENTS], the latest
+     * frame had a reading, and none was just set aside as an outlier. A tuner shows an unsettled one
+     * dimmed, rather than a shaky number at full strength.
+     */
+    var sure = false
+        private set
+
+    /**
+     * One analysis, for testing the tuner against known notes: when it ran ([sample], how many samples
+     * had been fed), what the detector heard in that frame, whether it saw a pluck only just starting,
+     * the steadied [hz] shown after it and whether it's [sure], and the level of the latest [HOP] samples.
+     */
+    class Frame(val sample: Long, val heard: Pitch?, val onset: Boolean, val hz: Double?, val sure: Boolean, val dbfs: Double)
+
+    /** Called with every analysis, on the thread that feeds: a debug build's log of what the tuner did. */
+    var onFrame: ((Frame) -> Unit)? = null
+
+    private var fed = 0L
+    private var heard: Pitch? = null
+    /** The latest [HOP]'s level, dBFS. */
+    private var hopDb = 0.0
+    /**
+     * The room's level in dBFS: each [HOP]'s level, followed down at once and up by [ROOM_RISE_DB] a
+     * second, but held while a note is shown (a long note isn't the room).
+     */
+    private var roomDb = Double.NaN
+    /** For the low instruments, the usual frame, to follow a note their long one has found: see [settle]. */
+    private val follow = if (detector.frame > PitchDetector.FRAME) PitchDetector(PitchDetector.FRAME) else null
+    private val followed = follow?.let { FloatArray(it.span) }
+
+    /**
+     * Each note's string stiffness B (by MIDI note), from its last readings with enough partials to
+     * fit it: a later frame with too few, as a note fades or a phone misses a low string's fundamental,
+     * is placed with it rather than read as if the string weren't stiff.
+     */
+    private val stiffness = HashMap<Int, ArrayDeque<Double>>()
+
+    private fun noteOf(hz: Double) = (69 + 12 * ln(hz / 440.0) / ln(2.0)).roundToInt()
+
+    /** Adds samples (−1..1); returns true if [hz] or [sure] changed. */
     fun feed(block: FloatArray, count: Int = block.size): Boolean {
         var changed = false
         for (i in 0 until count) {
@@ -406,22 +507,59 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
                 ring.copyInto(latest, 0, write, ring.size)
                 ring.copyInto(latest, ring.size - write, 0, write)
                 changed = analyse() || changed
+                onFrame?.invoke(Frame(fed + i + 1, heard, detector.onset, hz, sure, hopDb))
             }
         }
+        fed += count
         return changed
+    }
+
+    private fun level(): Double {
+        var s = 0.0
+        for (j in latest.size - HOP until latest.size) s += latest[j].toDouble() * latest[j]
+        return 10 * log10(s / HOP + 1e-24) + 3.01  // a full-scale sine reads 0 dBFS
     }
 
     private fun analyse(): Boolean {
         val before = hz
-        val pitch = detector.detect(latest, sampleRate, minHz = minHz)
+        val sureBefore = sure
+        settle()
+        return hz != before || sure != sureBefore
+    }
+
+    private fun settle() {
+        hopDb = level()
+        roomDb = when {
+            roomDb.isNaN() || hopDb < roomDb -> hopDb
+            hz != null -> roomDb
+            else -> roomDb + ROOM_RISE_DB * HOP / sampleRate
+        }
+        val known = hz?.let { stiffness[noteOf(it)] }?.sorted()?.let { it[it.size / 2] } ?: 0.0
+        val pitch = detector.detect(latest, sampleRate, minHz = minHz, stiffness = known).let { long ->
+            // A low instrument's long frame (to part a low note's close partials) is slow to follow a string
+            // being turned, and loses a fading one. Once it has found the note, the usual frame, looking only
+            // a semitone either side, reads it instead; not at a pluck, nor when the long frame hears another.
+            val current = hz
+            if (follow == null || followed == null || current == null || detector.onset ||
+                (long != null && abs(cents(long.hz, current)) > OUTLIER_CENTS)) return@let long
+            latest.copyInto(followed, 0, latest.size - followed.size, latest.size)
+            follow.detect(followed, sampleRate, minHz = current / SEMITONE, maxHz = current * SEMITONE, stiffness = known)
+                ?.takeIf { abs(cents(it.hz, current)) <= OUTLIER_CENTS } ?: long
+        }
+        heard = pitch
+        sure = false
         if (detector.onset) plucked = true
-        if (pitch == null) {
+        // A frame no louder than the room ([ROOM_DB] over it) can carry on the note shown, but not start one
+        // or change it, unless a pluck has just begun: the room's hum and rumble, heard between notes and
+        // as a note dies away, would show as a wrong note for a moment.
+        val quiet = hopDb < roomDb + ROOM_DB
+        if (pitch == null || (quiet && !plucked && hz.let { it == null || abs(cents(pitch.hz, it)) > OUTLIER_CENTS })) {
             if (++misses >= SILENCE_FRAMES) {
                 recent.clear()
                 outliers.clear()
                 hz = null
             }
-            return hz != before
+            return
         }
         misses = 0
         if (plucked) {
@@ -436,7 +574,7 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
             if (outliers.isNotEmpty() && abs(cents(pitch.hz, outliers.last())) > OUTLIER_CENTS) outliers.clear()
             outliers += pitch.hz
             val slip = listOf(2.0, 0.5, 3.0, 1 / 3.0).any { abs(cents(pitch.hz, median * it)) < OUTLIER_CENTS }
-            if (outliers.size < if (slip) SLIP_FRAMES else NEW_NOTE_FRAMES) return false
+            if (outliers.size < if (slip) SLIP_FRAMES else NEW_NOTE_FRAMES) return
             recent.clear()
             recent.addAll(outliers)
             outliers.clear()
@@ -445,8 +583,14 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
             recent.addLast(pitch.hz)
             while (recent.size > MEDIAN_OF) recent.removeFirst()
         }
+        if (pitch.partials >= STIFF_PARTIALS && pitch.inharmonicity > 0) {
+            val seen = stiffness.getOrPut(noteOf(pitch.hz)) { ArrayDeque() }
+            seen.addLast(pitch.inharmonicity)
+            if (seen.size > MEDIAN_OF) seen.removeFirst()
+        }
         hz = recent.sorted()[recent.size / 2]
-        return hz != before
+        sure = outliers.isEmpty() && recent.size >= SURE_READINGS &&
+            recent.takeLast(SURE_READINGS).let { r -> cents(r.max(), r.min()) <= SURE_CENTS }
     }
 
     companion object {
@@ -458,7 +602,17 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
         const val SLIP_FRAMES = 5
         /** Below the lowest string of any preset (a 5-string bass's B0 is 30.9 Hz). */
         const val HIGH_PASS_HZ = 25.0
+        /** How far over the room a frame must be to start a reading or change the note without a pluck. */
+        const val ROOM_DB = 6.0
+        /** How fast the room's level may rise, in dB a second (it falls at once). */
+        const val ROOM_RISE_DB = 2.0
+        val SEMITONE = 2.0.pow(1.0 / 12)
         const val MEDIAN_OF = 5
+        /** A reading with this many partials has a string stiffness worth remembering (with fewer, B is rough). */
+        const val STIFF_PARTIALS = 12
+        /** [sure] wants this many readings in a row this close together. */
+        const val SURE_READINGS = 3
+        const val SURE_CENTS = 4.0
         /** About 0.4 s of nothing clear at 44.1 kHz. */
         const val SILENCE_FRAMES = 9
         const val E2_HZ = 82.40689
