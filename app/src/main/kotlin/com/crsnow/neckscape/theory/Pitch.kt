@@ -12,9 +12,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * A pitch heard by [PitchDetector]: the string's fundamental in Hz, its
- * inharmonicity B (how far stiffness sharpens the upper partials; 0 when too few
- * were heard to say) and how many partials were matched.
+ * A pitch heard by [PitchDetector]: the string's first partial in Hz (its pitch as
+ * heard), its inharmonicity B (how far stiffness sharpens the upper partials; 0 when
+ * too few were heard to say) and how many partials were matched.
  */
 data class Pitch(val hz: Double, val inharmonicity: Double = 0.0, val partials: Int = 1)
 
@@ -36,9 +36,11 @@ data class Pitch(val hz: Double, val inharmonicity: Double = 0.0, val partials: 
  *   hears a low E, a cello's C or a bass string, doesn't matter, nor a pluck's
  *   first moments, when the upper partials are all there is.
  * - Strings are stiff: their partials run sharp, f_h = h·f0·√(1 + B·h²). Fitting
- *   f0 and B to up to [MAX_HARMONIC] partials gives the string's true pitch,
- *   where the period (or an average of the partials) reads a bright low string
- *   several cents sharp until its upper partials die away. Each harmonic takes
+ *   f0 and B to up to [MAX_HARMONIC] partials gives the first partial exactly,
+ *   f0·√(1 + B), the pitch heard and the one other tuners show (f0 itself, which
+ *   nothing sounds at, is a few cents under it on a stiff fretted note), where the
+ *   period (or an average of the partials) reads a bright low string several
+ *   cents sharp until its upper partials die away. Each harmonic takes
  *   the peak nearest its prediction, so phantom partials aren't picked, and one
  *   that won't fit the rest is dropped: a phone hears the room's rumble down
  *   where a low string's fundamental is.
@@ -292,7 +294,14 @@ class PitchDetector(val frame: Int = FRAME) {
      * The stiff string's f0 and B from its partials, refitted five times, each time
      * taking for each harmonic the peak nearest where the last fit puts it; fitted
      * afresh from k times as high if it was a whole number k of times too low. With
-     * too few partials to fit B, the [stiffness] already known is taken.
+     * too few partials to fit B, the [stiffness] already known is taken. The first
+     * time it also climbs the series, each harmonic predicted from the partials found
+     * below it ([climb]), and keeps that if it explains [CLIMB_MORE] more partials: a
+     * very stiff string's, such as a mandolin's fretted at the 12th, run so sharp that
+     * predicted from f0 alone all but the lowest few are missed (or one lands where a
+     * higher harmonic would be), B is never fitted, and the reading is several cents
+     * sharp. Only then: taking the climb on every note, a guess at B from two partials
+     * sometimes ran away with the reading.
      */
     private fun fit(peaks: List<Peak>, start: Double, binHz: Double, top: Double, stiffness: Double, recheck: Boolean = true): Pitch {
         var f0 = start
@@ -300,16 +309,40 @@ class PitchDetector(val frame: Int = FRAME) {
         val matched = arrayOfNulls<Peak>(MAX_HARMONIC + 1)
         var limit = 10
         repeat(5) { iteration ->
-            matched.fill(null)
-            for (h in 1..limit) {
-                val target = h * f0 * sqrt(1 + b * h * h)
-                if (target > top) break
-                val tolerance = minOf(0.4 * f0, maxOf(1.5 * binHz, (if (iteration == 0) 0.02 else 0.008) * target))
-                var nearest: Peak? = null
-                for (p in peaks) if (abs(p.hz - target) <= tolerance && (nearest == null || abs(p.hz - target) < abs(nearest.hz - target))) nearest = p
-                matched[h] = nearest
+            fun match(climbing: Boolean) {
+                matched.fill(null)
+                var predictF0 = f0
+                var predictB = if (climbing) 0.0 else b
+                var found = 0
+                for (h in 1..limit) {
+                    val target = h * predictF0 * sqrt(1 + predictB * h * h)
+                    if (target > top) break
+                    val share = if (climbing) CLIMB_TOLERANCE else if (iteration == 0) 0.02 else 0.008
+                    val tolerance = minOf(0.4 * f0, maxOf(1.5 * binHz, share * target))
+                    var nearest: Peak? = null
+                    for (p in peaks) if (abs(p.hz - target) <= tolerance && (nearest == null || abs(p.hz - target) < abs(nearest.hz - target))) nearest = p
+                    matched[h] = nearest
+                    if (!climbing || nearest == null) continue
+                    // The first partial found places f0, with the stiffness already known if any (the start, from
+                    // f0's harmonics alone, can be a few % sharp of a stiff string's); two or more, f0 and B.
+                    if (++found == 1) {
+                        predictF0 = nearest.hz / (h * sqrt(1 + stiffness * h * h))
+                        predictB = stiffness
+                    } else climb(matched, h)?.let {
+                        predictF0 = it.first
+                        predictB = it.second
+                    }
+                }
             }
-            val line = line(matched, limit)
+            match(climbing = false)
+            var line = line(matched, limit)
+            if (iteration == 0) {
+                val plain = matched.copyOf()
+                val found = plain.count { it != null }
+                match(climbing = true)
+                val climbed = line(matched, limit)
+                if (climbed != null && matched.count { it != null } >= found + CLIMB_MORE) line = climbed else plain.copyInto(matched)
+            }
             if (line != null) {
                 f0 = line.first
                 b = line.second
@@ -351,7 +384,34 @@ class PitchDetector(val frame: Int = FRAME) {
             }
         }
         val partials = matched.count { it != null }
-        return Pitch(f0, if (partials >= 5) b else 0.0, partials)
+        return Pitch(f0 * sqrt(1 + b), if (partials >= 5) b else 0.0, partials)
+    }
+
+    /** f0 and B from the partials found up to harmonic [upTo], as [line] fits them but from two, none dropped. */
+    private fun climb(matched: Array<Peak?>, upTo: Int): Pair<Double, Double>? {
+        var sw = 0.0
+        var sx = 0.0
+        var sy = 0.0
+        var sxx = 0.0
+        var sxy = 0.0
+        var n = 0
+        for (h in 1..upTo) {
+            val p = matched[h] ?: continue
+            val x = (h * h).toDouble()
+            val y = (p.hz / h).pow(2)
+            sw += p.amp
+            sx += p.amp * x
+            sy += p.amp * y
+            sxx += p.amp * x * x
+            sxy += p.amp * x * y
+            n++
+        }
+        val den = sw * sxx - sx * sx
+        if (n < 2 || den <= 0) return null
+        val slope = (sw * sxy - sx * sy) / den
+        val intercept = (sy - slope * sx) / sw
+        if (intercept <= 0) return null
+        return sqrt(intercept) to (slope / intercept).coerceIn(0.0, MAX_B)
     }
 
     /**
@@ -424,7 +484,10 @@ class PitchDetector(val frame: Int = FRAME) {
         const val SCORE_HZ = 3000.0
         const val GAP_PENALTY = 0.3
         const val MAX_HARMONIC = 40
-        const val MAX_B = 0.005
+        const val MAX_B = 0.01
+        /** How many more partials climbing the series must explain to be taken, and how near each must be: see [fit]. */
+        const val CLIMB_MORE = 2
+        const val CLIMB_TOLERANCE = 0.03
         /** A partial further than this off the stiff-string line isn't one of the string's. */
         const val RESIDUAL_CENTS = 5.0
         /** Under this share of the partials' amplitude between every kth, a fundamental k times higher. */

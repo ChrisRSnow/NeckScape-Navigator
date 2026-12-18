@@ -48,7 +48,10 @@ apps built from the same code.
   low instruments), places each partial by its phase change between two frames,
   and fits a stiff string's f0 and inharmonicity to up to 40 partials, so a weak
   or missing fundamental (a phone microphone on a low E or a bass string) still
-  reads true, and a bright low string doesn't read sharp. Fundamentals are also
+  reads true, and a bright low string doesn't read sharp. The partials are
+  followed up the series a harmonic at a time, so a very stiff string (a
+  mandolin's fretted at the 12th, its 4th partial already 3 % sharp) reads true
+  too; the reading is the first partial, the pitch heard. Fundamentals are also
   found from the spacing of the partials, so a pluck's bright start isn't read
   an octave up, and a partial off the string's curve (room rumble where the
   fundamental should be) is left out of the fit. A fundamental that only has

@@ -27,11 +27,11 @@ class PitchTest {
      * A plucked stiff string as a phone's microphone hears it: partials sharpened by
      * inharmonicity [b] and decaying (the high ones faster), the bass rolled off
      * below [micHz] (fourth order: a low E's fundamental 13 dB down, a bass E1's 37),
-     * peaking at [peakDbfs] over white noise at [noiseDbfs].
+     * peaking at [peakDbfs] over white noise at [noiseDbfs], picked [at] of the way along.
      */
     private fun pluck(
         f0: Double, b: Double, seconds: Double = 0.6, peakDbfs: Double = -30.0, noiseDbfs: Double = -85.0,
-        micHz: Double = 120.0, partials: IntRange = 1..40, seed: Int = 1,
+        micHz: Double = 120.0, partials: IntRange = 1..40, seed: Int = 1, at: Double = 0.13,
     ): FloatArray {
         val random = Random(seed)
         val out = DoubleArray((seconds * rate).toInt())
@@ -39,7 +39,7 @@ class PitchTest {
             val f = h * f0 * sqrt(1 + b * h * h)
             if (f > 8000) break
             val r = (f / micHz).pow(4)
-            val a = abs(sin(PI * h * 0.13)) / h * r / sqrt(1 + r * r)
+            val a = abs(sin(PI * h * at)) / h * r / sqrt(1 + r * r)
             val decay = 3.0 * rate / (1 + 0.15 * h)
             val phase = random.nextDouble() * 2 * PI
             for (i in out.indices) out[i] += a * exp(-i / decay) * sin(2 * PI * f * i / rate + phase)
@@ -303,7 +303,7 @@ class PitchTest {
             (0.3 * s).toFloat()
         }
         val heard = hear(x)!!
-        assertEquals(0.0, cents(heard.hz, f0), 0.1)
+        assertEquals("the first partial", 0.0, cents(heard.hz, partial(1)), 0.1)
         assertEquals(b, heard.inharmonicity, 0.05 * b)
         assertTrue("${heard.partials} partials", heard.partials >= 25)
     }
@@ -532,6 +532,27 @@ class PitchTest {
         deaf.feed(pluck(hz(40), 1.1e-4, seconds = 1.0, peakDbfs = -45.0))
         assertNull(deaf.hz)
         assertTrue("heard, but under 70 dB over the noise: ${deaf.marginDb}", deaf.marginDb < 70.0)
+    }
+
+    @Test fun `a very stiff string, such as a mandolin's fretted at the 12th, reads its first partial, not sharp`() {
+        // At half its length a mandolin's G string is four times as stiff: its 4th partial already 3 % sharp,
+        // past where a fundamental's harmonics are looked for, so its stiffness has to be followed up the series.
+        // (Before, the reading was the lowest few partials' average, flitting between true and 6-12 cents sharp.)
+        for (b in listOf(1e-3, 3e-3, 5e-3)) for (at in listOf(0.13, 0.2, 0.3)) {
+            val f1 = hz(67) * sqrt(1 + b)
+            val tracker = PitchTracker(rate, hz(55))
+            tracker.feed(room())
+            val x = pluck(hz(67), b, seconds = 1.5, peakDbfs = -35.0, at = at)
+            var sure = 0
+            for (start in 0 until x.size - 1024 step 1024) {
+                tracker.feed(x.copyOfRange(start, start + 1024))
+                val heard = tracker.hz ?: continue
+                if (!tracker.sure) continue
+                sure++
+                assertEquals("B $b, picked at $at, ${start.toDouble() / rate} s in", 0.0, cents(heard, f1), 0.5)
+            }
+            assertTrue("B $b, picked at $at: settled for $sure readings", sure > 15)
+        }
     }
 
     @Test fun `a room tone is left out unless a partial is much louder there`() {
