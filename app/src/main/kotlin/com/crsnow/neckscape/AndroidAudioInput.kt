@@ -12,6 +12,7 @@ import android.os.Build
 import android.util.Log
 import com.crsnow.neckscape.ui.AudioInput
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The microphone for the tuner, read on its own thread. [askPermission] gets the
@@ -27,14 +28,19 @@ class AndroidAudioInput(
     private val askPermission: (answer: (Boolean) -> Unit) -> Unit,
 ) : AudioInput {
     private val debug by lazy { context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 }
-    @Volatile private var running = false
+    /** The running session's flag: each start gets its own, so a slow old thread can't be revived by the next start. */
+    private var running: AtomicBoolean? = null
     private var thread: Thread? = null
+    /** Bumped by every start and stop, so a permission answer that comes after a stop starts nothing. */
+    private var generation = 0
 
     @Volatile override var description = ""
         private set
 
     override fun start(sampleRate: Int, onBlock: (FloatArray, Int) -> Unit, onError: (String) -> Unit) {
+        val asked = ++generation
         askPermission { granted ->
+            if (asked != generation) return@askPermission
             if (granted) record(sampleRate, onBlock, onError)
             else onError("The tuner needs permission to use the microphone (Settings → Apps → NeckScape → Permissions).")
         }
@@ -42,7 +48,7 @@ class AndroidAudioInput(
 
     @SuppressLint("MissingPermission") // checked by askPermission
     private fun record(sampleRate: Int, onBlock: (FloatArray, Int) -> Unit, onError: (String) -> Unit) {
-        stop()
+        halt()
         val min = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         // The rawest source the phone offers: automatic gain and noise suppression bend a tuner's signal.
         val unprocessed = context.getSystemService(AudioManager::class.java)
@@ -64,7 +70,8 @@ class AndroidAudioInput(
             return
         }
         microphone(debugSetting("mic-device") ?: "bottom")?.let(recorder::setPreferredDevice)
-        running = true
+        val alive = AtomicBoolean(true)
+        running = alive
         thread = Thread({
             val block = FloatArray(1024)
             recorder.startRecording()
@@ -74,7 +81,7 @@ class AndroidAudioInput(
             val mic = address?.takeIf { it.isNotEmpty() } ?: routed?.productName?.toString().orEmpty()
             description = "${Build.MANUFACTURER} ${Build.MODEL}, $source source" + if (mic.isNotEmpty()) ", $mic microphone" else ""
             if (debug) Log.i(AndroidTunerLog.TAG, "source\t$source\t$mic")
-            while (running) {
+            while (alive.get()) {
                 val n = recorder.read(block, 0, block.size, AudioRecord.READ_BLOCKING)
                 if (n > 0) onBlock(block, n)
                 else if (n < 0) {
@@ -103,7 +110,14 @@ class AndroidAudioInput(
         if (!debug) null else File(context.filesDir, name).takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
 
     override fun stop() {
-        running = false
+        generation++
+        halt()
+    }
+
+    /** Ends the running session, if any, waiting briefly for its thread. */
+    private fun halt() {
+        running?.set(false)
+        running = null
         thread?.join(500)
         thread = null
     }

@@ -61,6 +61,8 @@ class BridgeServer(
 
     @Volatile private var server: ServerSocket? = null
     private var pool: ExecutorService? = null
+    private val pairing = Any()
+    /** Wrong pairing codes since the last new one; guarded by [pairing]. */
     private var failedPairings = 0
 
     private fun loadToken(): String = store.get(KEY_TOKEN)?.takeIf { it.length >= 32 } ?: newToken().also { store.put(KEY_TOKEN, it) }
@@ -176,19 +178,24 @@ class BridgeServer(
     }
 
     private fun pair(out: OutputStream, req: Request) {
-        val st = _status.value
-        val code = st.pairingCode
-        if (!st.lan || code == null) return respond(out, 404, error("AUTH_FAILED", "Pairing is only available in LAN mode"))
         val given = runCatching { (Json.parse(String(req.body, Charsets.UTF_8)) as Map<*, *>)["code"]?.toString() }.getOrNull()
-        if (given != null && MessageDigest.isEqual(given.toByteArray(), code.toByteArray())) {
-            failedPairings = 0
-            _status.update { it.copy(pairingCode = newPairingCode()) } // single use
-            respond(out, 200, mapOf("ok" to true, "token" to st.token))
-        } else {
-            // A fresh code after a few wrong guesses keeps brute-forcing hopeless.
-            if (++failedPairings >= 5) { failedPairings = 0; _status.update { it.copy(pairingCode = newPairingCode()) } }
-            respond(out, 401, error("AUTH_FAILED", "Wrong pairing code"))
+        // Checking the code, using it up and counting misses happen together: requests come on several threads.
+        val token: String? = synchronized(pairing) {
+            val st = _status.value
+            val code = st.pairingCode
+            if (!st.lan || code == null) return respond(out, 404, error("AUTH_FAILED", "Pairing is only available in LAN mode"))
+            if (given != null && MessageDigest.isEqual(given.toByteArray(), code.toByteArray())) {
+                failedPairings = 0
+                _status.update { it.copy(pairingCode = newPairingCode()) } // single use
+                st.token
+            } else {
+                // A fresh code after a few wrong guesses keeps brute-forcing hopeless.
+                if (++failedPairings >= 5) { failedPairings = 0; _status.update { it.copy(pairingCode = newPairingCode()) } }
+                null
+            }
         }
+        if (token != null) respond(out, 200, mapOf("ok" to true, "token" to token))
+        else respond(out, 401, error("AUTH_FAILED", "Wrong pairing code"))
     }
 
     private class TooLarge : Exception()

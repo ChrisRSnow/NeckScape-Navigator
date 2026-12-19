@@ -38,6 +38,7 @@ import com.crsnow.neckscape.ui.NeckScapeScreen
 import com.crsnow.neckscape.ui.NeckScapeTheme
 import com.crsnow.neckscape.ui.NeckScapeViewModel
 import com.crsnow.neckscape.ui.NotePlayer
+import com.crsnow.neckscape.ui.TunerSettingsRepository
 import java.security.MessageDigest
 
 class MainActivity : ComponentActivity() {
@@ -140,6 +141,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         vm = ViewModelProvider(this)[NeckScapeViewModel::class.java]
         vm.player = player
+        vm.attachTunerSettings(TunerSettingsRepository(PrefsSettings(applicationContext, "tuner")))
         tools = AiTools(vm, "android")
         // One bridge per process: it survives rotation, and always talks to the current screen's model.
         val b = bridge ?: BridgeServer(PrefsSettings(applicationContext), lanCapable = true) { tool, args ->
@@ -240,9 +242,9 @@ private val Inter = FontFamily(
     Font(R.font.inter_bold, FontWeight.Bold),
 )
 
-/** Bridge settings (token, LAN mode) in private shared preferences. */
-private class PrefsSettings(context: Context) : SettingsStore {
-    private val prefs = context.getSharedPreferences("bridge", Context.MODE_PRIVATE)
+/** Settings in private shared preferences: the bridge's (token, LAN mode), or the tuner's. */
+private class PrefsSettings(context: Context, name: String = "bridge") : SettingsStore {
+    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
     override fun get(key: String): String? = prefs.getString(key, null)
     override fun put(key: String, value: String) = prefs.edit().putString(key, value).apply()
 }

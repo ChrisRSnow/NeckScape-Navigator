@@ -43,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -58,35 +57,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
-import com.crsnow.neckscape.theory.PitchTracker
 import com.crsnow.neckscape.theory.TunedStrings
 import com.crsnow.neckscape.theory.TunerInstruments
 import com.crsnow.neckscape.theory.Tuning
 import com.crsnow.neckscape.theory.openNote
 import com.crsnow.neckscape.theory.tunerReading
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
-
-/** The one platform-specific piece of the tuner: mono samples (−1..1) from the microphone. */
-interface AudioInput {
-    /**
-     * Starts listening: [onBlock] gets each block of samples (the first `count`
-     * of the array) on a background thread; [onError] says why it can't, such as
-     * no microphone or no permission to use it.
-     */
-    fun start(sampleRate: Int, onBlock: (FloatArray, Int) -> Unit, onError: (String) -> Unit)
-    fun stop()
-
-    /** What's listening, for a recording's notes: the device, and on a phone the source and microphone. */
-    val description: String get() = ""
-}
 
 /** Provided by each platform's entry point; null (no tuner) where there's no microphone. */
 val LocalAudioInput = staticCompositionLocalOf<AudioInput?> { null }
@@ -98,41 +79,9 @@ val LocalAudioInput = staticCompositionLocalOf<AudioInput?> { null }
  */
 val LocalKeepAwake = staticCompositionLocalOf<((Boolean) -> Unit)?> { null }
 
-/**
- * A debug build's record of what the tuner heard and read, so it can be tested on a phone
- * against known notes played to it (tools/phone_run.py). Null in release builds and on desktop.
- * [started] and [stopped] come on the main thread, the rest on the microphone's.
- */
-interface TunerLog {
-    fun started(sampleRate: Int, lowestHz: Double, instrument: String)
-    /** Every block of samples from the microphone, before the tracker sees it. */
-    fun heard(samples: FloatArray, count: Int)
-    fun frame(f: PitchTracker.Frame)
-    fun stopped()
-}
-
+/** A debug build's record of what the tuner heard and read ([TunerLog]); null in release builds and on desktop. */
 val LocalTunerLog = staticCompositionLocalOf<TunerLog?> { null }
 
-private const val SAMPLE_RATE = 44_100
-
-/**
- * The tuner's recording of its microphone, if one is running ([MicRecording]): kept outside the
- * dialog so it carries on when the screen turns (and the dialog is built again), and ended only
- * when it's switched off or the tuner closes.
- */
-private object Tape {
-    @Volatile var recording: MicRecording? = null
-
-    /** A new temporary file for a recording; any left over from a day ago (the app closed mid-way) go. */
-    fun newFile(): File {
-        val dayAgo = System.currentTimeMillis() - 86_400_000
-        File(System.getProperty("java.io.tmpdir")).listFiles { f -> f.name.startsWith(PREFIX) && f.lastModified() < dayAgo }
-            ?.forEach { it.delete() }
-        return File.createTempFile(PREFIX, ".wav")
-    }
-
-    private const val PREFIX = "neckscape-mic-"
-}
 private val InTune = Color(0xFF43A047)
 private val Near = Color(0xFFFB8C00)
 private val Off = Color(0xFFE53935)
@@ -168,26 +117,16 @@ fun TunerDialog(
     val input = LocalAudioInput.current
     val saver = LocalFileSaver.current
     val player = LocalNotePlayer.current
-    val heard = remember { MutableStateFlow<Double?>(null) }
-    val settled = remember { MutableStateFlow(false) }
-    val problem = remember { MutableStateFlow<String?>(null) }
-    val hz by heard.collectAsState()
-    val sure by settled.collectAsState()
-    val error by problem.collectAsState()
-    // How far the loudest sound of the last quarter second stood over the noise, for setting the sensitivity.
-    val loudness = remember { MutableStateFlow<Double?>(null) }
-    val loudest by loudness.collectAsState()
-    // The room's steady tones the tracker has measured, to the hertz.
-    val roomTones = remember { MutableStateFlow<List<Int>>(emptyList()) }
-    val tones by roomTones.collectAsState()
-    val threshold by rememberUpdatedState(thresholdDb)
-    val ignore by rememberUpdatedState(ignoreRoomTones)
-    val listening = remember { AtomicReference<PitchTracker?>(null) }
-    // The strobe, while it's shown: the note it compares with (0 for none) and what it shows, from the microphone's thread.
-    val aim = remember { StrobeAim() }
-    val strobeShown = remember { AtomicReference<StrobeView?>(null) }
-    LaunchedEffect(thresholdDb) { listening.get()?.overFloorDb = thresholdDb.toDouble() }
-    LaunchedEffect(ignoreRoomTones) { listening.get()?.ignoreRoomTones = ignoreRoomTones }
+    val log = LocalTunerLog.current
+    // The microphone, tracker and strobe: the dialog only shows what the engine reads.
+    val engine = remember(input, log) { TunerEngine(input, log) }
+    val hz by engine.hz.collectAsState()
+    val sure by engine.sure.collectAsState()
+    val error by engine.error.collectAsState()
+    val loudest by engine.loudest.collectAsState()
+    val tones by engine.roomTones.collectAsState()
+    LaunchedEffect(engine, thresholdDb) { engine.thresholdDb = thresholdDb }
+    LaunchedEffect(engine, ignoreRoomTones) { engine.ignoreRoomTones = ignoreRoomTones }
     // The neck's own tuning unless another instrument is picked (they're for the tuner only).
     var other by remember { mutableStateOf<Tuning?>(null) }
     val tuning = other ?: neck
@@ -218,56 +157,9 @@ fun TunerDialog(
     val lowestHz = 440.0 * 2.0.pow((tuning.midi.min() - 69) / 12.0)
 
     // Only while the app is on screen: the microphone stops in the background.
-    val log = LocalTunerLog.current
-    LifecycleStartEffect(input, lowestHz) {
-        val tracker = PitchTracker(SAMPLE_RATE, lowestHz).apply {
-            overFloorDb = threshold.toDouble()
-            this.ignoreRoomTones = ignore
-        }
-        listening.set(tracker)
-        problem.value = null
-        if (log != null && input != null) {
-            log.started(SAMPLE_RATE, lowestHz, tuningName)
-            tracker.onFrame = log::frame
-        }
-        var loudestNow = Double.NaN
-        var sinceShown = 0
-        val strobe = Strobe(SAMPLE_RATE).apply { noise = tracker::noiseDb }
-        strobeShown.set(null)
-        input?.start(SAMPLE_RATE, { block, count ->
-            log?.heard(block, count)
-            Tape.recording?.write(block, count)
-            val changed = tracker.feed(block, count)
-            val target = aim.hz
-            strobe.targetHz = target
-            if (target > 0) {
-                strobe.stiffness = tracker.stiffnessAt(target)
-                strobe.feed(block, count)
-            }
-            strobeShown.set(strobe.view)
-            if (changed) {
-                heard.value = tracker.hz
-                settled.value = tracker.sure
-            }
-            val margin = tracker.marginDb
-            if (!margin.isNaN() && (loudestNow.isNaN() || margin > loudestNow)) loudestNow = margin
-            sinceShown += count
-            if (sinceShown >= SAMPLE_RATE / 4) {
-                loudness.value = loudestNow.takeUnless { it.isNaN() }
-                roomTones.value = tracker.roomTones.map { it.roundToInt() }.distinct()
-                loudestNow = Double.NaN
-                sinceShown = 0
-            }
-        }) { problem.value = it }
-        onStopOrDispose {
-            input?.stop()
-            if (input != null) log?.stopped()
-            listening.compareAndSet(tracker, null)
-            heard.value = null
-            settled.value = false
-            loudness.value = null
-            roomTones.value = emptyList()
-        }
+    LifecycleStartEffect(engine, lowestHz) {
+        engine.start(lowestHz, tuningName)
+        onStopOrDispose { engine.stop() }
     }
 
     // Recording what the microphone hears: switched off (or the tuner closed), it's offered to save.
@@ -283,14 +175,14 @@ fun TunerDialog(
     fun startRecording() {
         stopRecording()
         val comment = listOf(
-            "NeckScape $APP_VERSION tuner microphone, $SAMPLE_RATE Hz",
-            input?.description.orEmpty(),
+            "NeckScape $APP_VERSION tuner microphone, $TUNER_SAMPLE_RATE Hz",
+            engine.description,
             "listening for $tuningName",
             "sensitivity $thresholdDb dB",
             if (ignoreRoomTones) "room tones ignored" else "",
             "started " + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")),
         ).filter { it.isNotEmpty() }.joinToString("; ")
-        MicRecording(Tape.newFile(), SAMPLE_RATE, comment).let {
+        MicRecording(Tape.newFile(), TUNER_SAMPLE_RATE, comment).let {
             Tape.recording = it
             recording = it
         }
@@ -322,7 +214,7 @@ fun TunerDialog(
     var strobeNote by remember(tuning) { mutableStateOf<Double?>(null) }
     LaunchedEffect(noteNow) { if (noteNow != null) strobeNote = noteNow }
     LaunchedEffect(strobeNote, referenceA) {
-        aim.hz = strobeNote?.let { referenceA * 2.0.pow((it - 69) / 12.0) } ?: 0.0
+        engine.aimHz = strobeNote?.let { referenceA * 2.0.pow((it - 69) / 12.0) } ?: 0.0
     }
     // An unsettled reading (the last few disagree, or one was just set aside) is shown dimmed,
     // and neither ticks a string nor unticks one.
@@ -389,7 +281,7 @@ fun TunerDialog(
                 }
                 // The needle and the strobe together: the needle for how far off, the strobe for the last fraction of a cent.
                 CentsMeter(reading?.cents, dim)
-                StrobeBands({ strobeShown.get() }, dim)
+                StrobeBands({ engine.strobe }, dim)
                 // Compact pills in one row: Auto, then each string (tap one to hear it and tune just that one).
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     StringPill("Auto", locked == null, Modifier.weight(1.3f)) { locked = null }
@@ -610,11 +502,6 @@ private fun StringPill(text: String, selected: Boolean, modifier: Modifier, bold
             else if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
         )
     }
-}
-
-/** The note the strobe compares with, Hz (0 for none): set on the main thread, read on the microphone's. */
-private class StrobeAim {
-    @Volatile var hz = 0.0
 }
 
 /**

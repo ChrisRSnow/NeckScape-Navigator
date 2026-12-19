@@ -13,7 +13,12 @@ class AndroidAudioOutput : AudioOutput {
     override fun play(pcm: ShortArray, sampleRate: Int) {
         release()
         if (pcm.isEmpty()) return
-        track = AudioTrack.Builder()
+        // The system can refuse a track (too many open): that note is silent rather than a crash.
+        track = runCatching { build(pcm, sampleRate) }.getOrNull()
+    }
+
+    private fun build(pcm: ShortArray, sampleRate: Int): AudioTrack =
+        AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -31,10 +36,14 @@ class AndroidAudioOutput : AudioOutput {
             .setBufferSizeInBytes(pcm.size * 2)
             .build()
             .apply {
-                write(pcm, 0, pcm.size)
-                play()
+                try {
+                    write(pcm, 0, pcm.size)
+                    play()
+                } catch (e: Exception) {
+                    release()
+                    throw e
+                }
             }
-    }
 
     @Synchronized
     override fun release() {

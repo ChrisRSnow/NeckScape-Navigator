@@ -14,6 +14,8 @@ internal fun parseXml(bytes: ByteArray): Document {
         "http://xml.org/sax/features/external-parameter-entities" to false,
         "http://apache.org/xml/features/nonvalidating/load-external-dtd" to false,
     )) runCatching { f.setFeature(feature, on) }
+    // The JDK's limits on entity expansion and the like (a file of nested entities can't eat the memory).
+    runCatching { f.setFeature(javax.xml.XMLConstants.FEATURE_SECURE_PROCESSING, true) }
     f.isExpandEntityReferences = false
     f.isNamespaceAware = false
     return f.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
@@ -44,10 +46,11 @@ internal fun unzip(bytes: ByteArray, limit: Int = 32 * 1024 * 1024): Map<String,
     } ?: bad("no central directory")
     val count = u16(eocd + 10)
     var at = u32(eocd + 16).toInt()
+    if (at < 0) bad("bad directory offset")
     val out = LinkedHashMap<String, ByteArray>()
     var total = 0L
     repeat(count) {
-        if (at + 46 > bytes.size || u32(at) != 0x02014b50L) bad("bad directory entry")
+        if (at < 0 || at + 46 > bytes.size || u32(at) != 0x02014b50L) bad("bad directory entry")
         val method = u16(at + 10)
         val compressed = u32(at + 20)
         val size = u32(at + 24)
@@ -55,12 +58,13 @@ internal fun unzip(bytes: ByteArray, limit: Int = 32 * 1024 * 1024): Map<String,
         val extra = u16(at + 30)
         val comment = u16(at + 32)
         val local = u32(at + 42).toInt()
+        if (at + 46 + nameLen > bytes.size) bad("bad directory entry")
         val name = String(bytes, at + 46, nameLen, Charsets.UTF_8)
         at += 46 + nameLen + extra + comment
         if (name.endsWith("/")) return@repeat
         total += size
         if (size > limit || total > limit) throw BridgeError("PARSE_FAILED", "Archive expands to more than ${limit / 1024 / 1024} MB")
-        if (local + 30 > bytes.size || u32(local) != 0x04034b50L) bad("bad entry header for $name")
+        if (local < 0 || local + 30 > bytes.size || u32(local) != 0x04034b50L) bad("bad entry header for $name")
         val start = local + 30 + u16(local + 26) + u16(local + 28)
         if (start + compressed > bytes.size) bad("$name runs past the end")
         out[name] = when (method) {

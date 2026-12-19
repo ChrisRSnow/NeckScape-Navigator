@@ -1,12 +1,14 @@
 package com.crsnow.neckscape.desktop
 
+import java.util.concurrent.atomic.AtomicBoolean
 import com.crsnow.neckscape.ui.AudioInput
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 
 /** The default microphone through Java Sound (ALSA/PipeWire on Linux, WASAPI on Windows, Core Audio on the Mac). */
 class JvmAudioInput : AudioInput {
-    @Volatile private var running = false
+    /** The running session's flag: each start gets its own, so a slow old thread can't be revived by the next start. */
+    private var running: AtomicBoolean? = null
     private var thread: Thread? = null
 
     override fun start(sampleRate: Int, onBlock: (FloatArray, Int) -> Unit, onError: (String) -> Unit) {
@@ -21,11 +23,12 @@ class JvmAudioInput : AudioInput {
             onError("Couldn't open a microphone (${it.message ?: it.javaClass.simpleName}).")
             return
         }
-        running = true
+        val alive = AtomicBoolean(true)
+        running = alive
         thread = Thread({
             val bytes = ByteArray(2048)
             val block = FloatArray(bytes.size / 2)
-            while (running) {
+            while (alive.get()) {
                 val n = line.read(bytes, 0, bytes.size) / 2
                 for (i in 0 until n) block[i] = ((bytes[2 * i].toInt() and 0xFF) or (bytes[2 * i + 1].toInt() shl 8)).toShort() / 32768f
                 if (n > 0) onBlock(block, n)
@@ -39,7 +42,8 @@ class JvmAudioInput : AudioInput {
     }
 
     override fun stop() {
-        running = false
+        running?.set(false)
+        running = null
         thread?.join(500)
         thread = null
     }

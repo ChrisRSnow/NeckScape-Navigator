@@ -241,8 +241,10 @@ the microphone, for comparing them.
 | `app/.../notation/` | Plain Kotlin: engraver (score, tab, neck, chord boxes), drawing model, PDF writer — **shared with desktop** |
 | `notation/Glyphs.kt` | **Generated** by `tools/gen_glyphs.py` — Bravura music symbols + DejaVu Sans letters as vector outlines |
 | `app/.../ui/` | Compose screen, fretboard canvas, ViewModel — **shared with desktop** |
+| `ui/TunerEngine.kt` | The tuner's orchestration: microphone → tracker and strobe on the mic's thread, readings published as state; `Tuner.kt` only draws them |
+| `ui/TunerSettings.kt` | `TunerSettingsRepository`: the tuner's saved settings (concert pitch, sensitivity, room tones, sweetening) over the platform's `SettingsStore`; the ViewModel loads and saves through it |
 | `app/.../` (root) | Android-only: `MainActivity`, theme, `AndroidAudioOutput` |
-| `desktop/` | Compiles `theory/`, `notation/` and `ui/` directly; adds `Main.kt` and `JvmAudioOutput` |
+| `desktop/` | Compiles `theory/`, `notation/` and `ui/` directly; adds `Main.kt`, `JvmAudioInput` and `JvmAudioOutput` |
 
 Keep `ui/` free of `android.*` imports — the desktop build compiles it too.
 

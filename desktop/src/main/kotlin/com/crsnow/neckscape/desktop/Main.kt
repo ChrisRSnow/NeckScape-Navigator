@@ -17,6 +17,7 @@ import javax.imageio.ImageIO
 import com.crsnow.neckscape.bridge.BridgeServer
 import com.crsnow.neckscape.song.Importers
 import com.crsnow.neckscape.ui.AiTools
+import com.crsnow.neckscape.ui.TunerSettingsRepository
 import com.crsnow.neckscape.ui.FileOpener
 import com.crsnow.neckscape.ui.LocalAudioInput
 import com.crsnow.neckscape.ui.LocalBridge
@@ -33,11 +34,18 @@ import com.crsnow.neckscape.ui.NotePlayer
 fun main() = application {
     val player = remember { NotePlayer(JvmAudioOutput()) }
     val mic = remember { JvmAudioInput() }
-    val viewModel = remember { NeckScapeViewModel().also { it.player = player } }
+    // One settings file for the bridge (token) and the tuner (concert pitch, sensitivity, sweetening).
+    val settings = remember { FileSettings(configDir().resolve("settings.properties")) }
+    val viewModel = remember {
+        NeckScapeViewModel().also {
+            it.player = player
+            it.attachTunerSettings(TunerSettingsRepository(settings))
+        }
+    }
     // The local AI bridge (docs/ai-integration-spec.md): 127.0.0.1 only, token in Settings.
     val bridge = remember {
         val tools = AiTools(viewModel, platformName())
-        BridgeServer(FileSettings(configDir().resolve("settings.properties")), lanCapable = false, handler = tools::call).also { it.start() }
+        BridgeServer(settings, lanCapable = false, handler = tools::call).also { it.start() }
     }
     // Only port/token/running changes matter to the discovery file, not every request.
     LaunchedEffect(bridge) {

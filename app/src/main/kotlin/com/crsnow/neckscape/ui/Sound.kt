@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** The one platform-specific piece of sound: get 16-bit mono PCM out of the speaker. */
@@ -30,6 +31,8 @@ class NotePlayer(private val output: AudioOutput) {
         job?.cancel()
         job = scope.launch {
             val pcm = PluckSynth.render(events, ring, instrument, referenceA)
+            // Rendering doesn't stop when cancelled: a newer note asked for meanwhile wins.
+            ensureActive()
             output.play(pcm, PluckSynth.SAMPLE_RATE)
         }
     }

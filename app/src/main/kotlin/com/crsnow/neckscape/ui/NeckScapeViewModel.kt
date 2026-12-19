@@ -119,7 +119,6 @@ data class UiState(
     val tunerThresholdDb: Int = TUNER_THRESHOLD_DB,
     /** Whether the tuner leaves out the room's steady tones it has measured. */
     val tunerIgnoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
-    /** Whether the tuner shows a strobe rather than a needle. */
     /** Sweetened tunings by instrument type: each string's offset in cents, the top string first. */
     val tunerSweeten: Map<String, List<Double>> = emptyMap(),
     val leftHanded: Boolean = false,
@@ -416,11 +415,44 @@ class NeckScapeViewModel : ViewModel() {
     /** Picks a chord of the key to show over the scale (its CAGED shapes at Advanced); picking it again clears it. */
     fun pickKeyChord(degree: Int) = edit { copy(keyChord = if (keyChord == degree) -1 else degree, cagedPick = -1) }
 
-    fun setReferenceA(hz: Int) = edit { copy(referenceA = hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A)) }
-    fun setTunerThresholdDb(db: Int) = edit { copy(tunerThresholdDb = db.coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB)) }
-    fun setTunerIgnoreRoomTones(ignore: Boolean) = edit { copy(tunerIgnoreRoomTones = ignore) }
-    fun setTunerSweeten(kind: String, cents: List<Double>) =
+    /** Where the tuner's settings are kept between launches; null keeps them for this run only (tests, previews). */
+    private var tunerSettings: TunerSettingsRepository? = null
+
+    /** Loads the tuner's saved settings (concert pitch included), and saves every later change there. */
+    fun attachTunerSettings(repository: TunerSettingsRepository) {
+        if (tunerSettings === repository) return
+        tunerSettings = repository
+        edit {
+            copy(
+                referenceA = repository.referenceA,
+                tunerThresholdDb = repository.thresholdDb,
+                tunerIgnoreRoomTones = repository.ignoreRoomTones,
+                tunerSweeten = repository.sweetenings(),
+            )
+        }
+    }
+
+    fun setReferenceA(hz: Int) {
+        val a = hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A)
+        tunerSettings?.referenceA = a
+        edit { copy(referenceA = a) }
+    }
+
+    fun setTunerThresholdDb(db: Int) {
+        val d = db.coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB)
+        tunerSettings?.thresholdDb = d
+        edit { copy(tunerThresholdDb = d) }
+    }
+
+    fun setTunerIgnoreRoomTones(ignore: Boolean) {
+        tunerSettings?.ignoreRoomTones = ignore
+        edit { copy(tunerIgnoreRoomTones = ignore) }
+    }
+
+    fun setTunerSweeten(kind: String, cents: List<Double>) {
+        tunerSettings?.setSweetening(kind, cents)
         edit { copy(tunerSweeten = if (cents.isEmpty()) tunerSweeten - kind else tunerSweeten + (kind to cents)) }
+    }
 
     fun selectTuning(index: Int) = edit { copy(tuningIndex = index, customTuning = null) }
 

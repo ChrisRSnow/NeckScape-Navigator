@@ -36,7 +36,7 @@ private fun writePrivate(file: File, text: String) {
     Files.move(tmp, file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
 }
 
-/** Bridge settings (token) in a properties file. */
+/** Settings in a properties file: the bridge's token and the tuner's (one instance per file, shared). */
 class FileSettings(private val file: File) : SettingsStore {
     private val props = Properties().apply { if (file.exists()) file.inputStream().use { load(it) } }
 
