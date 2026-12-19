@@ -35,6 +35,13 @@ import kotlin.math.pow
  * scores what the app itself showed meanwhile (live.tsv, set for the instrument it was on).
  */
 class CorpusTest {
+    private companion object {
+        /** A strobe window: 11 hops, about half a second. */
+        const val STROBE_WINDOW = 11
+        /** How clearly a band must be drawn, all through a window, for the window to count. */
+        const val STROBE_CLEAR = 0.5
+    }
+
     private val rate = 44100
     private val hop = PitchTracker.HOP
     private val sensitivity = System.getProperty("neckscape.corpus.sensitivity")?.toDouble()
@@ -107,6 +114,164 @@ class CorpusTest {
         println(report)
     }
 
+    // ---------------------------------------------------------------- the strobe
+
+    /**
+     * Scores the [Strobe] (-Pneckscape.corpus.strobe=<cents>, the target that far above each note's measured
+     * pitch: 0 to tune to it exactly). Each note goes through a tracker and a strobe as in the app, and every
+     * half second (stepping a quarter) where the note band is drawn clearly is a window: the pitch its drift
+     * says over the window against the pitch measured there. Beside it, the plain 1st partial's band where
+     * that's drawn clearly, and the needle's readings over the same windows. Written to results/strobe.txt.
+     */
+    @Test
+    fun strobe() {
+        val offset = System.getProperty("neckscape.corpus.strobe")?.toDouble()
+        assumeTrue("strobe scoring is opt-in (-Pneckscape.corpus.strobe=<cents>)", offset != null)
+        val dir = System.getProperty("neckscape.corpus")?.let { File(it, "prepared") }
+        assumeTrue("no corpus given (-Pneckscape.corpus=<dir>)", dir != null && File(dir, "manifest.tsv").exists())
+        dir!!
+        val notes = load(dir).filter { !it.ambiguous }
+        val room = (System.getProperty("neckscape.corpus.noise")?.let(::File) ?: File(dir.parentFile, "noise-8pro.f32"))
+            .takeIf { it.exists() }?.let { if (it.extension.equals("wav", ignoreCase = true)) readWav(it) else readF32(it) }
+        val only = System.getProperty("neckscape.corpus.conditions")?.split(",")?.toSet()
+        val out = File(dir.parentFile, "results").apply { mkdirs() }
+        val report = StringBuilder("Strobe: target ${offset!!} cents above each note's measured pitch; windows of ${STROBE_WINDOW} hops\n\n")
+        val pool = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors())
+        try {
+            for (c in conditions) {
+                if (only != null && c.name !in only) continue
+                if (c.noise && room == null) continue
+                val runs = pool.invokeAll(notes.map { n -> java.util.concurrent.Callable { strobeRun(dir, n, c, room, offset) } }).map { it.get() }
+                report.append(strobeSummary(c, runs)).append('\n')
+            }
+        } finally {
+            pool.shutdown()
+        }
+        File(out, "strobe.txt").writeText(report.toString())
+        println(report)
+    }
+
+    /** Each window's error in cents (NaN where not shown): the note band's, the 1st partial's band's, the needle's. */
+    private class StrobeRun(val note: Note, val windows: Int, val noteBand: DoubleArray, val firstBand: DoubleArray, val needle: DoubleArray,
+                            val trusts: List<DoubleArray> = emptyList())
+
+    /**
+     * Extra note bands to score: trust[:first-alone dB] each (-Pneckscape.corpus.strobetrust=1,1:20,…), setting
+     * [Strobe.stiffnessTrust] and [Strobe.firstAloneDb].
+     */
+    private val strobeTrusts = System.getProperty("neckscape.corpus.strobetrust")?.split(",")?.map { it.trim() } ?: emptyList()
+
+    private fun strobeRun(dir: File, n: Note, c: Condition, room: FloatArray?, offset: Double): StrobeRun {
+        val clip = readF32(File(dir, "notes/${n.id}.f32"))
+        val (x, lead) = signal(n, c, room, clip)
+        val tracker = trackerFor(n)
+        val target = n.refHz * 2.0.pow(offset / 1200)
+        val strobe = Strobe(rate)
+        strobe.targetHz = target
+        strobe.noise = tracker::noiseDb
+        val extra = strobeTrusts.map { tr ->
+            Strobe(rate).apply {
+                targetHz = target; noise = tracker::noiseDb
+                stiffnessTrust = tr.substringBefore(':').toDouble()
+                firstAloneDb = tr.substringAfter(':', "").toDoubleOrNull() ?: Double.POSITIVE_INFINITY
+            }
+        }
+        val extraPhase = extra.map { ArrayList<Double>() }
+        val extraClear = extra.map { ArrayList<Double>() }
+        val t = ArrayList<Double>()
+        val notePhase = ArrayList<Double>()
+        val noteClear = ArrayList<Double>()
+        val firstPhase = ArrayList<Double>()
+        val firstClear = ArrayList<Double>()
+        val readings = ArrayList<Reading>()
+        var i = 0
+        while (i + hop <= x.size) {
+            val block = x.copyOfRange(i, i + hop)
+            tracker.feed(block)
+            strobe.stiffness = tracker.stiffnessAt(target)
+            strobe.feed(block)
+            for ((e, s) in extra.withIndex()) {
+                s.stiffness = strobe.stiffness
+                s.feed(block)
+                extraPhase[e] += s.view!!.note.phase
+                extraClear[e] += s.view!!.note.clarity
+            }
+            i += hop
+            val time = (i - lead).toDouble() / rate
+            val v = strobe.view!!
+            t += time
+            notePhase += v.note.phase
+            noteClear += v.note.clarity
+            firstPhase += v.bands[0].phase
+            firstClear += v.bands[0].clarity
+            readings += Reading(time, tracker.hz, tracker.sure)
+        }
+        val frame = PitchDetector.frameFor(n.lowestHz).toDouble() / rate
+        val from = n.onset + frame + 2.0 * hop / rate
+        val lastValid = n.contour.indices.lastOrNull { !n.contour[it].isNaN() }?.let { n.contourT0 + it * n.contourDt }
+            ?: return StrobeRun(n, 0, DoubleArray(0), DoubleArray(0), DoubleArray(0), extra.map { DoubleArray(0) })
+        // The strobe's filters are this late: its phase over a window is the sound's a little earlier.
+        val late = Strobe.STAGES / (2 * Math.PI * Strobe.LOWPASS_HZ)
+        val noteErr = ArrayList<Double>()
+        val firstErr = ArrayList<Double>()
+        val needleErr = ArrayList<Double>()
+        val extraErr = extra.map { ArrayList<Double>() }
+        var j1 = t.indexOfFirst { it >= from }
+        while (j1 >= 0 && j1 + STROBE_WINDOW < t.size && t[j1 + STROBE_WINDOW] <= lastValid) {
+            val j2 = j1 + STROBE_WINDOW
+            val ref = reference(n, t[j1] - late, t[j2] - late)
+            fun band(phase: List<Double>, clear: List<Double>): Double {
+                if (ref == null || (j1..j2).any { clear[it] < STROBE_CLEAR }) return Double.NaN
+                return bandError(n, target + (phase[j2] - phase[j1]) / (t[j2] - t[j1]), ref)
+            }
+            noteErr += band(notePhase, noteClear)
+            firstErr += band(firstPhase, firstClear)
+            for (e in extra.indices) extraErr[e] += band(extraPhase[e], extraClear[e])
+            val errs = (j1..j2).mapNotNull { k ->
+                val r = readings[k]
+                val rr = reference(n, r.t - frame - 2.0 * hop / rate, r.t) ?: return@mapNotNull null
+                r.hz?.let { bandError(n, it, rr) }
+            }.sorted()
+            needleErr += errs.getOrNull(errs.size / 2) ?: Double.NaN
+            j1 += STROBE_WINDOW / 2
+        }
+        return StrobeRun(n, noteErr.size, noteErr.toDoubleArray(), firstErr.toDoubleArray(), needleErr.toDoubleArray(),
+            extraErr.map { it.toDoubleArray() })
+    }
+
+    private fun strobeSummary(c: Condition, runs: List<StrobeRun>): String {
+        val sb = StringBuilder("== ${c.name}: ${runs.size} notes, ${runs.sumOf { it.windows }} windows\n")
+        sb.append("%-22s %7s | %-34s | %-34s | %-34s".format("", "", "note band", "1st partial's band", "needle"))
+        for (tr in strobeTrusts) sb.append(" | %-34s".format("note band, trust $tr"))
+        sb.append("\n%-22s %7s | %s | %s | %s".format("", "windows", head(), head(), head()))
+        for (tr in strobeTrusts) sb.append(" | ").append(head())
+        sb.append("\n")
+        fun row(name: String, rs: List<StrobeRun>) {
+            val w = rs.sumOf { it.windows }
+            sb.append("%-22s %7d | %s | %s | %s\n".format(name, w,
+                cells(rs.flatMap { it.noteBand.asList() }, w), cells(rs.flatMap { it.firstBand.asList() }, w),
+                cells(rs.flatMap { it.needle.asList() }, w)))
+            sb.setLength(sb.length - 1)
+            for (e in strobeTrusts.indices) sb.append(" | ").append(cells(rs.flatMap { it.trusts[e].asList() }, w))
+            sb.append("\n")
+        }
+        for ((g, rs) in runs.groupBy { it.note.group }.toSortedMap()) row(g, rs)
+        row("all (dev)", runs.filter { it.note.split == "dev" })
+        row("all (check)", runs.filter { it.note.split == "check" })
+        return sb.toString()
+    }
+
+    private fun head() = "%5s %5s %5s %5s %5s %5s".format("shown", "≤.5c", "≤1c", "≤3c", "med", "p90")
+
+    /** Of [windows]: the share shown, of those the shares within ½, 1 and 3 cents, and the median and 90th percentile |error|. */
+    private fun cells(errors: List<Double>, windows: Int): String {
+        val e = errors.filter { !it.isNaN() }.map { abs(it) }.sorted()
+        if (e.isEmpty()) return "%5s %5s %5s %5s %5s %5s".format("0.0", "-", "-", "-", "-", "-")
+        fun pct(k: Int) = "%5.1f".format(100.0 * k / e.size)
+        return "%5.1f %s %s %s %5.2f %5.2f".format(100.0 * e.size / windows, pct(e.count { it <= 0.5 }), pct(e.count { it <= 1 }),
+            pct(e.count { it <= 3 }), e[e.size / 2], e[((e.size - 1) * 0.9).toInt()])
+    }
+
     // ---------------------------------------------------------------- running
 
     /** [sure]: whether the tracker called it settled (null where unknown: an older app's log). */
@@ -121,6 +286,20 @@ class CorpusTest {
 
     private fun run(dir: File, n: Note, c: Condition, noise: FloatArray?): Result {
         val clip = readF32(File(dir, "notes/${n.id}.f32"))
+        val (x, lead) = signal(n, c, noise, clip)
+        val tracker = trackerFor(n)
+        val readings = ArrayList<Reading>()
+        var i = 0
+        while (i + hop <= x.size) {
+            tracker.feed(x.copyOfRange(i, i + hop))
+            i += hop
+            readings += Reading((i - lead).toDouble() / rate, tracker.hz, tracker.sure)
+        }
+        return score(n, readings, clip)
+    }
+
+    /** The note as the tuner hears it under [c], with its lead-in: the samples, and how many lead in. */
+    private fun signal(n: Note, c: Condition, noise: FloatArray?, clip: FloatArray): Pair<FloatArray, Int> {
         // A second of the recording's own room first (the sound before the pluck, played back and forth),
         // so the tracker starts from the quiet it would have been listening to, not from digital silence.
         val lead = leadSeconds?.let { (it * rate).toInt() } ?: if (c.lead) rate else 0
@@ -137,21 +316,16 @@ class CorpusTest {
             val offset = Math.floorMod(n.id.hashCode(), noise.size)
             for (i in x.indices) x[i] += noise[(offset + i) % noise.size]
         }
-        val tracker = PitchTracker(rate, n.lowestHz)
-        sensitivity?.let { tracker.overFloorDb = it }
-        tracker.ignoreRoomTones = ignoreRoomTones
-        tracker.secondOpinion = secondOpinion
-        vetoEarly?.let { tracker.vetoEarlyConfidence = it }
-        veto?.let { tracker.vetoConfidence = it }
-        tracker.confirmRelief = confirmRelief
-        val readings = ArrayList<Reading>()
-        var i = 0
-        while (i + hop <= x.size) {
-            tracker.feed(x.copyOfRange(i, i + hop))
-            i += hop
-            readings += Reading((i - lead).toDouble() / rate, tracker.hz, tracker.sure)
-        }
-        return score(n, readings, clip)
+        return x to lead
+    }
+
+    private fun trackerFor(n: Note) = PitchTracker(rate, n.lowestHz).apply {
+        sensitivity?.let { overFloorDb = it }
+        ignoreRoomTones = this@CorpusTest.ignoreRoomTones
+        secondOpinion = this@CorpusTest.secondOpinion
+        vetoEarly?.let { vetoEarlyConfidence = it }
+        veto?.let { vetoConfidence = it }
+        confirmRelief = this@CorpusTest.confirmRelief
     }
 
     /** Each reading's error in cents from the measured pitch, null for no reading; early ones apart. */

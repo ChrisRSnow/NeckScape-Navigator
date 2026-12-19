@@ -199,6 +199,18 @@ class PitchTest {
         assertTrue(tuned.strings.isEmpty())
     }
 
+    @Test fun `a sweetened tuning moves each string's target`() {
+        val standard = Tunings.all.first()
+        // The B string (index 4) 2 cents flat: a B 2 cents flat reads in tune, a true B reads 2 sharp.
+        val sweet = listOf(0.0, 0.0, 0.0, 0.0, -2.0, -2.3)
+        val b3 = 440.0 * 2.0.pow((59 - 69) / 12.0)
+        assertEquals(0.0, tunerReading(b3 * 2.0.pow(-2 / 1200.0), standard, sweeten = sweet).stringCents, 0.01)
+        assertEquals(2.0, tunerReading(b3, standard, sweeten = sweet).stringCents, 0.01)
+        // Other strings, and the note's own cents, are untouched.
+        assertEquals(0.0, tunerReading(110.0, standard, sweeten = sweet).stringCents, 0.01)
+        assertEquals(0.0, tunerReading(b3, standard, sweeten = sweet).noteCents, 0.01)
+    }
+
     @Test fun `a different concert pitch moves the targets and the synth together`() {
         val standard = Tunings.all.first()
         // At A = 442 an A string at 110.5 Hz is in tune; at 440 the same string is 7.8 cents sharp.

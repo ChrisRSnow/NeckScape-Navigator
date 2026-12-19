@@ -570,6 +570,10 @@ fun NeckScapeScreen(vm: NeckScapeViewModel = viewModel()) {
         onThresholdDb = vm::setTunerThresholdDb,
         ignoreRoomTones = state.tunerIgnoreRoomTones,
         onIgnoreRoomTones = vm::setTunerIgnoreRoomTones,
+        strobeView = state.tunerStrobe,
+        onStrobeView = vm::setTunerStrobe,
+        sweetenings = state.tunerSweeten,
+        onSweeten = vm::setTunerSweeten,
     ) { showTuner = false }
     if (showTuningEditor) TuningEditor(state, vm) { showTuningEditor = false }
 }

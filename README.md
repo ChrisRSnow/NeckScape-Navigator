@@ -84,6 +84,14 @@ apps built from the same code.
   string is 6 dB louder at the same pitch. In the debug build, *Record the
   microphone* saves what the tuner hears as a WAV file (32-bit float, up to 10
   minutes) when it's switched off, for testing the tuner on a room's own noise.
+  *Needle* / *Strobe* switches to a true phase strobe: the sound's phase against a
+  reference at the target note, standing still when in tune and drifting right when
+  sharp, left when flat, as fast for a cent on every string. The note band follows the
+  first partial when it's heard clearly, and otherwise fits the first eight partials
+  where the string's stiffness puts them; thinner bands show the 2nd and 4th partials
+  against exact octaves. Bands fade and blur as they're heard less clearly.
+  *Sweetened tuning* moves each string's target by tenths of a cent, per instrument
+  type (guitar, bass, or the bowed instrument picked), for the needle and the strobe.
 - **Sound** — tap any fret to hear it; ▶ Play runs the scale up and down in the
   numbered order (tempo slider, 40–240 BPM), or strums the chord. A ring shows
   the note(s) sounding. Stepping to a shape strums it.
@@ -189,6 +197,9 @@ puts the phone conditions in another room (a WAV saved by the debug build's
 `-Pneckscape.corpus.lead=<s>` gives each note that many seconds of its room
 first (time to learn the room's steady tones), and
 `-Pneckscape.corpus.roomtones=ignore` switches on ignoring them.
+`-Pneckscape.corpus.strobe=<cents>` scores the strobe instead (`results/strobe.txt`):
+over half-second windows, the pitch the note band's drift says against the pitch
+measured there, beside the 1st partial's band and the needle.
 
 ### Testing on a phone
 

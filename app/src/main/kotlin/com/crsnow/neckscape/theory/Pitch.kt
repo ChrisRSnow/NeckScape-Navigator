@@ -688,6 +688,27 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
     /** How far the latest frame's loudest peak stood over the noise around it, in dB (NaN for none): see [overFloorDb]. */
     val marginDb: Double get() = detector.marginDb
 
+    /**
+     * The room's noise around [hz] in a band [bandwidthHz] wide (its noise bandwidth), dB as a partial reads
+     * (a full-scale sine is 0), from the latest analysis' floor; null before the first. For a [Strobe], on the
+     * thread that feeds.
+     */
+    fun noiseDb(hz: Double, bandwidthHz: Double): Double? {
+        val f = detector.floor ?: return null
+        val floor = f.getOrNull((hz * detector.frame / sampleRate).roundToInt()) ?: return null
+        // The floor is a bin of a Hann window, 1.5 bins wide in noise, and sits a little under the noise's mean.
+        return floor + FLOOR_UNDER_MEAN_DB + 10 * log10(bandwidthHz / (1.5 * sampleRate / detector.frame))
+    }
+
+    /**
+     * How stiff the string sounding [hz] is, its inharmonicity B: as measured from that note's readings with
+     * enough partials, else the latest reading's if it's that note, else 0. For a [Strobe], on the thread that feeds.
+     */
+    fun stiffnessAt(hz: Double): Double {
+        stiffness[noteOf(hz)]?.takeIf { it.isNotEmpty() }?.sorted()?.let { return it[it.size / 2] }
+        return heard?.takeIf { abs(cents(it.hz, hz)) <= OUTLIER_CENTS }?.inharmonicity ?: 0.0
+    }
+
     /** The room's steady tones, learned all the time between notes: see [RoomTones]. */
     private val room = RoomTones()
 
@@ -929,6 +950,8 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
         const val SURE_CENTS = 4.0
         /** About 0.4 s of nothing clear at 44.1 kHz. */
         const val SILENCE_FRAMES = 9
+        /** How far the detector's floor (a fifth of the way up the spread, 4.5 dB on) sits under the noise's mean: measured on white noise. */
+        const val FLOOR_UNDER_MEAN_DB = 1.35
         const val E2_HZ = 82.40689
     }
 }
@@ -987,8 +1010,12 @@ const val OFF_STRING_SEMITONES = 1.0
  * a semitone, so the target doesn't flicker on a note between two strings. A note more than
  * [OFF_STRING_SEMITONES] from it isn't that string's at all (A4 on a guitar was "+500 ¢ · tune
  * down" against the top E, a 12th-fret note "+1200 ¢"), unless the string was picked.
+ * [sweeten]: each string's target moved by that many cents (a sweetened tuning), lowest string first.
  */
-fun tunerReading(hz: Double, tuning: Tuning, locked: Int? = null, previous: Int? = null, a4: Double = 440.0): TunerReading {
+fun tunerReading(
+    hz: Double, tuning: Tuning, locked: Int? = null, previous: Int? = null, a4: Double = 440.0,
+    sweeten: List<Double> = emptyList(),
+): TunerReading {
     val midi = 69 + 12 * ln(hz / a4) / ln(2.0)
     val nearest = midi.roundToInt()
     // Sharps, as tuners name notes.
@@ -997,7 +1024,8 @@ fun tunerReading(hz: Double, tuning: Tuning, locked: Int? = null, previous: Int?
     val closest = tuning.midi.indices.minBy(::off)
     val string = locked ?: previous?.takeIf { it in tuning.midi.indices && off(it) <= off(closest) + 1 } ?: closest
     val onString = locked != null || off(string) <= OFF_STRING_SEMITONES + 1e-9
-    return TunerReading(hz, name, (midi - nearest) * 100, string, (midi - tuning.midi[string]) * 100, onString)
+    val stringCents = (midi - tuning.midi[string]) * 100 - sweeten.getOrElse(string) { 0.0 }
+    return TunerReading(hz, name, (midi - nearest) * 100, string, stringCents, onString)
 }
 
 /**
