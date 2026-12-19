@@ -239,6 +239,33 @@ class PitchTest {
         assertEquals("E4", standard.openNote(5))
     }
 
+    @Test fun `a note near no string is shown as itself, unless a string is picked`() {
+        val standard = Tunings.all.first()
+        // A4 from a tone generator, on a guitar: five semitones over the top E, so not "+500 ¢".
+        val a = tunerReading(440.0, standard)
+        assertTrue(!a.onString)
+        assertEquals("A4", a.note)
+        assertEquals(0.0, a.cents, 0.01)
+        // A 12th-fret E, 3 cents sharp: E5, not "+1203 ¢" against the E string.
+        val fretted = tunerReading(hz(76) * 2.0.pow(3 / 1200.0), standard)
+        assertTrue(!fretted.onString)
+        assertEquals(3.0, fretted.cents, 0.01)
+        // An E string a semitone flat is still the E string, to be tuned up; further down it's the note.
+        assertTrue(tunerReading(hz(63), standard).onString)
+        assertEquals(-100.0, tunerReading(hz(63), standard).cents, 0.01)
+        assertTrue(!tunerReading(hz(62) * 2.0.pow(-20 / 1200.0), standard).onString)
+        // Picked, it's that string however far: tuning a slack one up from well flat.
+        val picked = tunerReading(440.0, standard, locked = 5)
+        assertTrue(picked.onString)
+        assertEquals(500.0, picked.cents, 0.01)
+        // And it neither ticks nor unticks a string.
+        val tuned = TunedStrings()
+        for (t in 0..10) tuned.update(tunerReading(hz(64), standard), t * 0.1)
+        assertEquals(setOf(5), tuned.strings)
+        for (t in 11..20) tuned.update(a, t * 0.1)
+        assertEquals(setOf(5), tuned.strings)
+    }
+
     @Test fun `bright low strings through a phone's microphone read true, not sharp`() {
         // Stiff strings, the fundamental weak: by the waveform's period (YIN) the low E read
         // 10 cents sharp and a bass's E1 17, until the upper partials had died away.

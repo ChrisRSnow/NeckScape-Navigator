@@ -283,7 +283,7 @@ fun TunerDialog(
     // and neither ticks a string nor unticks one.
     val dim = if (sure) 1f else 0.45f
     LaunchedEffect(reading, sure) {
-        if (reading != null) previous = reading.string
+        if (reading != null && reading.onString) previous = reading.string
         val now = System.nanoTime()
         if (now >= referenceUntil && tuned.update(reading?.takeIf { sure }, now / 1e9)) tunedNow = tuned.strings.toSet()
     }
@@ -314,16 +314,17 @@ fun TunerDialog(
                 }
                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        reading?.let { tuning.openNote(it.string) } ?: "–",
+                        // The string being tuned, or the note itself when it's near no string.
+                        reading?.let { if (it.onString) tuning.openNote(it.string) else it.note } ?: "–",
                         fontSize = 44.sp, fontWeight = FontWeight.Bold,
-                        color = reading?.let { centsColor(it.stringCents).copy(alpha = dim) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = reading?.let { centsColor(it.cents).copy(alpha = dim) } ?: MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column(Modifier.padding(bottom = 8.dp).alpha(if (reading != null) dim else 1f)) {
                         Text(
                             reading?.let {
-                                val c = it.stringCents.roundToInt()
+                                val c = it.cents.roundToInt()
                                 when {
-                                    abs(it.stringCents) <= 5 -> "In tune"
+                                    abs(it.cents) <= 5 -> "In tune"
                                     c < 0 -> "−${-c} ¢ · tune up"
                                     else -> "+$c ¢ · tune down"
                                 }
@@ -332,17 +333,20 @@ fun TunerDialog(
                         )
                         Text(
                             // To a hundredth of a hertz on the low strings, where a cent is a twentieth of one.
-                            reading?.let { "Hearing ${it.note}  ·  ${(if (it.hz < 100) "%.2f" else "%.1f").format(it.hz)} Hz" } ?: " ",
+                            reading?.let {
+                                val heard = (if (it.hz < 100) "%.2f" else "%.1f").format(it.hz)
+                                if (it.onString) "Hearing ${it.note}  ·  $heard Hz" else "$heard Hz  ·  no string near: the note itself"
+                            } ?: " ",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                CentsMeter(reading?.stringCents, dim)
+                CentsMeter(reading?.cents, dim)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = locked == null, onClick = { locked = null }, label = { Text("Auto") })
                     for (s in tuning.midi.indices) {
-                        val target = reading?.string == s
+                        val target = reading?.onString == true && reading.string == s
                         FilterChip(
                             selected = locked == s,
                             onClick = {
@@ -361,7 +365,8 @@ fun TunerDialog(
                     }
                 }
                 Text(
-                    "Tap a string to hear its note and tune just that one; Auto follows whichever you play.",
+                    "Tap a string to hear its note and tune just that one; Auto follows whichever you play, " +
+                        "and names any note that isn't near a string (a fretted one) as itself.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
