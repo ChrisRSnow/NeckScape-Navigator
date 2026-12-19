@@ -22,7 +22,9 @@ import kotlin.math.pow
  * sets the tracker's [PitchTracker.overFloorDb]; -Pneckscape.corpus.noise=<file> takes another room's
  * noise for the phone conditions, such as a WAV from the debug build's Record the microphone;
  * -Pneckscape.corpus.lead=<s> gives every note that long of its room first, time to learn the room's
- * steady tones; -Pneckscape.corpus.roomtones=ignore sets [PitchTracker.ignoreRoomTones].)
+ * steady tones; -Pneckscape.corpus.roomtones=ignore sets [PitchTracker.ignoreRoomTones]; -Pneckscape.corpus.swiftf0=off
+ * leaves out SwiftF0's opinion, .vetoearly=<p> and .veto=<p> set how sure it must be, .confirm=1 sets
+ * [PitchTracker.confirmRelief].)
  *
  * Each note goes through a fresh [PitchTracker] set for its instrument, under each
  * [Condition], and every reading is compared with the measured pitch of the audio it
@@ -38,6 +40,10 @@ class CorpusTest {
     private val sensitivity = System.getProperty("neckscape.corpus.sensitivity")?.toDouble()
     private val leadSeconds = System.getProperty("neckscape.corpus.lead")?.toDouble()
     private val ignoreRoomTones = System.getProperty("neckscape.corpus.roomtones") == "ignore"
+    private val secondOpinion = System.getProperty("neckscape.corpus.swiftf0") != "off"
+    private val vetoEarly = System.getProperty("neckscape.corpus.vetoearly")?.toDouble()
+    private val veto = System.getProperty("neckscape.corpus.veto")?.toDouble()
+    private val confirmRelief = System.getProperty("neckscape.corpus.confirm") == "1"
 
     data class Note(
         val id: String, val split: String, val source: String, val instrument: String, val lowestHz: Double,
@@ -134,6 +140,10 @@ class CorpusTest {
         val tracker = PitchTracker(rate, n.lowestHz)
         sensitivity?.let { tracker.overFloorDb = it }
         tracker.ignoreRoomTones = ignoreRoomTones
+        tracker.secondOpinion = secondOpinion
+        vetoEarly?.let { tracker.vetoEarlyConfidence = it }
+        veto?.let { tracker.vetoConfidence = it }
+        tracker.confirmRelief = confirmRelief
         val readings = ArrayList<Reading>()
         var i = 0
         while (i + hop <= x.size) {

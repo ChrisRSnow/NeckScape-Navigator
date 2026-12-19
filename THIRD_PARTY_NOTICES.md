@@ -61,6 +61,14 @@ in Google Fonts. Copyright 2020 The Inter Project Authors. Licensed under the
 SIL Open Font License, Version 1.1 — full text in
 [licenses/Inter-OFL.txt](licenses/Inter-OFL.txt).
 
+## SwiftF0 — the tuner's second opinion
+
+The weights in `app/src/main/resources/swiftf0.bin` are converted from the
+[swift-f0](https://github.com/lars76/swift-f0) package's published model
+(Nieradzik, *SwiftF0*, arXiv 2508.18440), and `theory/SwiftF0.kt` follows its
+network. MIT License, Copyright (c) 2025-2026 Lars Nieradzik; the full text is in
+`app/src/main/resources/swiftf0-LICENSE.txt`, shipped with the weights.
+
 ## Libraries
 
 Built with Jetpack Compose / Compose Multiplatform, Kotlin, kotlinx.coroutines

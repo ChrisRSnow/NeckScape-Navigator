@@ -93,6 +93,10 @@ class PitchDetector(val frame: Int = FRAME) {
     val floor: DoubleArray? get() = if (floorValid) local else null
     private var floorValid = false
 
+    /** Whether the last [detect]'s pitch was short of the sensitivity, read through [SERIES_RELIEF_DB]. */
+    var relieved = false
+        private set
+
     /**
      * The pitch at the end of [samples] (−1..1, at least [span] of them), between
      * [minHz] and [maxHz], or null if nothing stands [overFloorDb] over the noise. [stiffness]
@@ -109,6 +113,7 @@ class PitchDetector(val frame: Int = FRAME) {
         marginDb = Double.NaN
         heardPeaks = emptyList()
         floorValid = false
+        relieved = false
         onset = starting(samples)
         if (onset) return null
         spectrum(samples, samples.size - frame, re, im)
@@ -142,6 +147,7 @@ class PitchDetector(val frame: Int = FRAME) {
         if (weak && (roomFloor == null || marginDb < overFloorDb - SERIES_RELIEF_DB || local[at] > roomFloor[at] + ROOM_FLOOR_DB)) return null
         val start = fundamental(peaks, binHz, minHz, maxHz) ?: return null
         return fit(peaks, start, binHz, top, stiffness).takeIf { it.hz in minHz..maxHz && (!weak || it.partials >= SERIES_PARTIALS) }
+            ?.also { relieved = weak }
     }
 
     /**
@@ -629,7 +635,7 @@ class RoomTones {
  * the note, only carry on the one shown: see [settle]. Between notes it learns the
  * room's steady tones ([RoomTones]), which are left out when [ignoreRoomTones].
  */
-class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
+class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, secondModel: SwiftF0Model? = null) {
     private val detector = PitchDetector(PitchDetector.frameFor(lowestHz))
     private val minHz = maxOf(PitchDetector.MIN_HZ, lowestHz / sqrt(2.0))
     private val highPass = Biquad.highPass(HIGH_PASS_HZ, sampleRate)
@@ -647,6 +653,26 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
     private var sinceOnset = -1
     /** The room's own noise floor at each bin, learned between notes like [room]: see [PitchDetector.SERIES_RELIEF_DB]. */
     private var roomFloor: DoubleArray? = null
+
+    /**
+     * SwiftF0, a second opinion on which note (see [SwiftF0Stream]): fed what the tracker hears, brought
+     * to a steady level (it was trained on notes peaking at −35 to −5 dBFS), [SECOND_BLOCK] at a time.
+     */
+    private val second = (secondModel ?: SwiftF0Model.bundled)?.let { SwiftF0Stream(it, sampleRate, minHz = minHz) }
+    private val secondBlock = FloatArray(SECOND_BLOCK)
+    private var secondFill = 0
+    private var secondPeakDb = -120.0
+    /** Samples fed so far, at the analysis under way; and where in them the last pluck began. */
+    private var now = 0L
+    private var onsetAt = 0L
+
+    /** Whether SwiftF0's opinion is used: see [VETO_CONFIDENCE]. May be changed from any thread. */
+    @Volatile var secondOpinion = true
+    /** How sure SwiftF0 must be to hold back a reading it disagrees with: while a pluck is new, and after. */
+    @Volatile var vetoEarlyConfidence = VETO_EARLY_CONFIDENCE
+    @Volatile var vetoConfidence = VETO_CONFIDENCE
+    /** Whether a reading short of the sensitivity also needs SwiftF0 to agree. */
+    @Volatile var confirmRelief = false
 
     /** The steadied frequency, or null when nothing clear has been heard lately. */
     var hz: Double? = null
@@ -719,7 +745,15 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
     fun feed(block: FloatArray, count: Int = block.size): Boolean {
         var changed = false
         for (i in 0 until count) {
-            ring[write] = highPass(block[i])
+            val s = highPass(block[i])
+            if (second != null) {
+                secondBlock[secondFill++] = s
+                if (secondFill == SECOND_BLOCK) {
+                    feedSecond()
+                    secondFill = 0
+                }
+            }
+            ring[write] = s
             write = (write + 1) % ring.size
             if (filled < ring.size) filled++
             if (++sinceLast >= HOP && filled == ring.size) {
@@ -727,12 +761,42 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
                 // Oldest first.
                 ring.copyInto(latest, 0, write, ring.size)
                 ring.copyInto(latest, ring.size - write, 0, write)
+                now = fed + i + 1
                 changed = analyse() || changed
                 onFrame?.invoke(Frame(fed + i + 1, heard, detector.onset, hz, sure, hopDb))
             }
         }
         fed += count
         return changed
+    }
+
+    /**
+     * The reading, unless SwiftF0 is sure of another note: [vetoEarlyConfidence] sure while the pluck's attack is
+     * still in the frame (where most wrong readings are), [vetoConfidence] after. Only its answers about the
+     * audio since the pluck count, and not for notes outside its range. On the corpus, at 0.7 it held back
+     * 40–68 % of the wrong readings at a pluck for a handful of good ones; later it disagreed with good
+     * readings too often unless 0.9 sure (0.95 caught fewer, 0.8 hid good ones).
+     */
+    private fun secondSay(found: Pitch?): Pitch? {
+        if (found == null || second == null || !secondOpinion) return found
+        val opinion = second.latest?.takeIf { it.seconds >= onsetAt.toDouble() / sampleRate }
+        val judged = found.hz in SwiftF0Model.MIN_HZ * SEMITONE..SwiftF0Model.MAX_HZ
+        val agrees = opinion != null && opinion.voiced && abs(cents(opinion.hz, found.hz)) <= OUTLIER_CENTS
+        if (detector.relieved && confirmRelief && judged && !agrees) return null
+        if (opinion == null || !judged) return found
+        val early = sinceOnset in 0 until detector.frame / HOP + 2
+        val sure = if (early) vetoEarlyConfidence else vetoConfidence
+        return if (opinion.confidence >= sure && abs(cents(opinion.hz, found.hz)) > OUTLIER_CENTS) null else found
+    }
+
+    /** Feeds SwiftF0 a block, its level brought to [SECOND_TARGET_DBFS] by a gain that follows the loudest lately. */
+    private fun feedSecond() {
+        var peak = 0f
+        for (x in secondBlock) peak = maxOf(peak, abs(x))
+        val db = 20 * log10(peak + 1e-12)
+        secondPeakDb = maxOf(db, secondPeakDb - SECOND_RELEASE_DB * SECOND_BLOCK / sampleRate)
+        val gain = 10.0.pow((SECOND_TARGET_DBFS - secondPeakDb).coerceIn(0.0, SECOND_MAX_GAIN_DB) / 20).toFloat()
+        second!!.feed(FloatArray(SECOND_BLOCK) { secondBlock[it] * gain })
     }
 
     private fun level(): Double {
@@ -761,7 +825,7 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
         // A weaker note may be read only once a pluck's attack has left the frame (and not for long after):
         // before a pluck, the room's own hum or the last note's tail would pass.
         val relief = sinceOnset >= detector.frame / HOP && sinceOnset <= RELIEF_SECONDS * sampleRate / HOP
-        val pitch = detector.detect(latest, sampleRate, minHz = minHz, stiffness = known, overFloorDb = overFloor, roomTones = ignore,
+        val found = detector.detect(latest, sampleRate, minHz = minHz, stiffness = known, overFloorDb = overFloor, roomTones = ignore,
             roomFloor = roomFloor.takeIf { relief }).let { long ->
             // A low instrument's long frame (to part a low note's close partials) is slow to follow a string
             // being turned, and loses a fading one. Once it has found the note, the usual frame, looking only
@@ -773,6 +837,8 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
             follow.detect(followed, sampleRate, minHz = current / SEMITONE, maxHz = current * SEMITONE, stiffness = known, overFloorDb = overFloor, roomTones = ignore)
                 ?.takeIf { abs(cents(it.hz, current)) <= OUTLIER_CENTS } ?: long
         }
+        if (detector.onset) onsetAt = now
+        val pitch = secondSay(found)
         heard = pitch
         sure = false
         if (detector.onset) plucked = true
@@ -833,6 +899,13 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ) {
     companion object {
         /** About 46 ms at 44.1 kHz. */
         const val HOP = 2048
+        /** SwiftF0's say: see [secondSay]. */
+        const val VETO_EARLY_CONFIDENCE = 0.7
+        const val VETO_CONFIDENCE = 0.9
+        const val SECOND_BLOCK = 256
+        const val SECOND_TARGET_DBFS = -12.0
+        const val SECOND_MAX_GAIN_DB = 40.0
+        const val SECOND_RELEASE_DB = 6.0
         /** How long after a pluck a weaker note may still be read: see [PitchDetector.SERIES_RELIEF_DB]. */
         const val RELIEF_SECONDS = 6
         /** How quickly the room's floor follows the room, per quiet analysis. */

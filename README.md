@@ -67,7 +67,12 @@ apps built from the same code.
   opens waits for a pluck). On the low instruments a shorter frame follows a
   note once the long one has found it, so a string being turned reads as quickly
   as a guitar's. Outlier rejection and a median keep the needle steady, a new
-  pluck takes over at once, and the reading is dimmed until it settles. It's
+  pluck takes over at once, and the reading is dimmed until it settles. A second
+  opinion comes from [SwiftF0](https://github.com/lars76/swift-f0), a small
+  pitch network ported to plain Kotlin (`theory/SwiftF0.kt`, weights in
+  `app/src/main/resources`, written by `tools/swiftf0_export.py`): too coarse to
+  tune by, but where it's sure of a different note the reading is held back,
+  which removes up to a third of the wrong readings. It's
   scored on about 3,000 recorded plucked notes (see *Tuner corpus* below).
   Under *Microphone* in the tuner, a sensitivity slider sets how far a sound
   must stand over the room's noise to count as a note (30 dB usually: lower
@@ -257,7 +262,7 @@ adaptive layers (with a monochrome layer for themed icons), `.ico`, `.icns` and 
 ## Licences
 
 NeckScape-Navigator is MIT licensed ([LICENSE](LICENSE)). Third-party material — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): tonal (MIT), Bravura (SIL
-OFL 1.1), DejaVu Sans (Bitstream Vera licence), Compose/Kotlin (Apache 2.0),
+OFL 1.1), DejaVu Sans (Bitstream Vera licence), SwiftF0 model weights (MIT), Compose/Kotlin (Apache 2.0),
 bundled Temurin runtime (GPLv2 + Classpath Exception).
 
 Guitar Pro (Arobas Music), MusicXML (MakeMusic, Inc.) and MIDI (AMEI and the MIDI

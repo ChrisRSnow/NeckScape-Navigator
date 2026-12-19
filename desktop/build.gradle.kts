@@ -25,6 +25,8 @@ kotlin {
         // Inter and the logo layer come from the Android resources, so there's one copy.
         resources.srcDir("../app/src/main/res/font")
         resources.srcDir("../app/src/main/res/mipmap-xxxhdpi")
+        // SwiftF0's weights (and their licence), for the tuner's second opinion.
+        resources.srcDir("../app/src/main/resources")
     }
 }
 
@@ -57,7 +59,7 @@ compose.desktop {
             // From :desktop:suggestRuntimeModules; java.desktop (incl. Java Sound) is always in.
             modules("java.instrument", "jdk.unsupported", "java.xml")
             packageName = "neckscape"
-            packageVersion = "1.10.0"
+            packageVersion = "1.11.0"
             description = "Scales and chords on a guitar fretboard"
             vendor = "crsnow"
             // Drawn by tools/make_icons.py.
