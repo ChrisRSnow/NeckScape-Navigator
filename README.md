@@ -132,7 +132,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 export JAVA_HOME=~/.jdks/jdk-21.0.13+9
 ./gradlew :desktop:run              # run it
 ./gradlew :desktop:test             # renders the screen to desktop/build/snapshots/*.png
-tools/package_desktop.sh            # → desktop/build/dist/ (.deb, Linux tar.gz, Windows zip, macOS .app zips)
+tools/package_desktop.sh            # → desktop/build/dist/ (.deb, Linux tar.gz, Windows zip, macOS .app zips; TARGETS="linux windows" for some)
 tools/make_video.sh                 # → desktop/build/neckscape-features.mp4 (feature tour)
 tools/install_mcp.sh                # MCP server for AI assistants (see mcp/README.md)
 ```
