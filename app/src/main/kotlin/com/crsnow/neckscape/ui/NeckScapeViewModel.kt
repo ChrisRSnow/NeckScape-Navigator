@@ -120,7 +120,6 @@ data class UiState(
     /** Whether the tuner leaves out the room's steady tones it has measured. */
     val tunerIgnoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
     /** Whether the tuner shows a strobe rather than a needle. */
-    val tunerStrobe: Boolean = false,
     /** Sweetened tunings by instrument type: each string's offset in cents, the top string first. */
     val tunerSweeten: Map<String, List<Double>> = emptyMap(),
     val leftHanded: Boolean = false,
@@ -420,7 +419,6 @@ class NeckScapeViewModel : ViewModel() {
     fun setReferenceA(hz: Int) = edit { copy(referenceA = hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A)) }
     fun setTunerThresholdDb(db: Int) = edit { copy(tunerThresholdDb = db.coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB)) }
     fun setTunerIgnoreRoomTones(ignore: Boolean) = edit { copy(tunerIgnoreRoomTones = ignore) }
-    fun setTunerStrobe(on: Boolean) = edit { copy(tunerStrobe = on) }
     fun setTunerSweeten(kind: String, cents: List<Double>) =
         edit { copy(tunerSweeten = if (cents.isEmpty()) tunerSweeten - kind else tunerSweeten + (kind to cents)) }
 

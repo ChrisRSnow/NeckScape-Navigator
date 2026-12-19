@@ -84,7 +84,7 @@ apps built from the same code.
   string is 6 dB louder at the same pitch. In the debug build, *Record the
   microphone* saves what the tuner hears as a WAV file (32-bit float, up to 10
   minutes) when it's switched off, for testing the tuner on a room's own noise.
-  *Needle* / *Strobe* switches to a true phase strobe: the sound's phase against a
+  Under the needle is a true phase strobe: the sound's phase against a
   reference at the target note, standing still when in tune and drifting right when
   sharp, left when flat, as fast for a cent on every string. The note band follows the
   first partial when it's heard clearly, and otherwise fits the first eight partials
