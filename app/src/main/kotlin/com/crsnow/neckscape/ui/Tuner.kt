@@ -1,5 +1,8 @@
 package com.crsnow.neckscape.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.animation.core.animateFloatAsState
@@ -387,30 +390,19 @@ fun TunerDialog(
                 // The needle and the strobe together: the needle for how far off, the strobe for the last fraction of a cent.
                 CentsMeter(reading?.cents, dim)
                 StrobeBands({ strobeShown.get() }, dim)
-                // Small pills: Auto, then each string (tap one to hear it and tune just that one).
-                val pill = Modifier.height(30.dp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilterChip(selected = locked == null, onClick = { locked = null }, modifier = pill,
-                        label = { Text("Auto", style = MaterialTheme.typography.labelMedium) })
+                // Compact pills in one row: Auto, then each string (tap one to hear it and tune just that one).
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StringPill("Auto", locked == null, Modifier.weight(1.3f)) { locked = null }
                     for (s in tuning.midi.indices) {
                         val target = reading?.onString == true && reading.string == s
-                        FilterChip(
-                            selected = locked == s,
-                            modifier = pill,
-                            onClick = {
-                                locked = if (locked == s) null else s
-                                player?.playNote(tuning.midi[s])
-                                referenceUntil = System.nanoTime() + 2_500_000_000L
-                            },
-                            label = {
-                                Text(
-                                    tuning.openNote(s) + if (s in tunedNow) " ✓" else "",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (target) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (s in tunedNow) InTune else Color.Unspecified,
-                                )
-                            },
-                        )
+                        StringPill(
+                            tuning.openNote(s) + if (s in tunedNow) "✓" else "",
+                            locked == s, Modifier.weight(1f), bold = target, color = if (s in tunedNow) InTune else Color.Unspecified,
+                        ) {
+                            locked = if (locked == s) null else s
+                            player?.playNote(tuning.midi[s])
+                            referenceUntil = System.nanoTime() + 2_500_000_000L
+                        }
                     }
                 }
                 onReferenceA?.let { ReferencePitch(referenceA, it) }
@@ -600,6 +592,26 @@ private fun Sweetening(tuning: Tuning, kind: String, cents: List<Double>, onChan
 /** How far a sweetened tuning may move a string, cents. */
 const val MAX_SWEETEN_CENTS = 20.0
 
+/** A small pill for Auto or a string: outlined, filled when picked, its text bold when it's the string heard. */
+@Composable
+private fun StringPill(text: String, selected: Boolean, modifier: Modifier, bold: Boolean = false, color: Color = Color.Unspecified, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier.height(30.dp).clip(shape)
+            .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+            .border(1.dp, if (selected) Color.Transparent else MaterialTheme.colorScheme.outline, shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            color = if (color != Color.Unspecified) color
+            else if (selected) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
 /** The note the strobe compares with, Hz (0 for none): set on the main thread, read on the microphone's. */
 private class StrobeAim {
     @Volatile var hz = 0.0
@@ -625,8 +637,7 @@ private fun StrobeBands(view: () -> StrobeView?, dim: Float) {
             }
         }
         Text(
-            "Still when in tune; drifting right when sharp, left when flat. A stiff string's upper partials run " +
-                "sharp, so the 2nd and 4th can drift while the note stands still.",
+            "Still: in tune  ·  drifting right: sharp, left: flat",
             style = MaterialTheme.typography.bodySmall, color = quiet,
         )
     }
