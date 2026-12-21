@@ -149,7 +149,7 @@ fun TunerDialog(
     var other by remember { mutableStateOf<Tuning?>(null) }
     val tuning = other ?: neck
     val tuningName = other?.name ?: neckName
-    // A sweetened tuning is kept per instrument type, from the top string down, so a 7-string guitar shares a
+    // Sweeter tuning offsets are kept per instrument type, from the top string down, so a 7-string guitar shares a
     // 6-string's and a 5-string bass a 4-string's; here it's lowest first, as the tuning's strings are.
     val kind = other?.name ?: if (tuning.midi.min() < 36) "Bass" else "Guitar"
     val sweeten = sweetenings[kind] ?: emptyList()
@@ -224,7 +224,7 @@ fun TunerDialog(
     val reading = hz?.let { tunerReading(it, tuning, locked, previous, referenceA.toDouble(), perString) }
     // The strobe compares with the string being tuned, or the note itself when it's near no string, and keeps
     // the last one while nothing's heard, as the note fades.
-    // A string's target carries its sweetening, in cents (a note near no string is plain equal temperament).
+    // A string's target carries its tuning offset, in cents (a note near no string is plain equal temperament).
     val noteNow = reading?.let {
         if (it.onString) tuning.midi[it.string] + perString[it.string] / 100
         else (69 + 12 * log2(it.hz / referenceA)).roundToInt().toDouble()
@@ -528,7 +528,7 @@ fun ReferencePitch(hz: Int, onChange: (Int) -> Unit) {
 }
 
 /**
- * A sweetened tuning: each string's target moved a few cents, as some players tune a guitar's B and top E a
+ * Sweeter tuning offsets: each string's target moved a few cents, as some players tune a guitar's B and top E a
  * little flat so chords ring truer. [cents] is the lowest string first, in tenths of a cent, kept for the
  * instrument type ([kind]). Folded away until opened, and marked when any string is moved.
  */
@@ -538,7 +538,7 @@ private fun Sweetening(tuning: Tuning, kind: String, cents: List<Double>, preset
     val moved = tuning.midi.indices.any { cents.getOrElse(it) { 0.0 } != 0.0 }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Sweetened tuning" + if (moved) " (on)" else "", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Text("Sweeter tuning offsets" + if (moved) " (on)" else "", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(if (open) "▲" else "▼", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (!open) return@Column
@@ -571,7 +571,7 @@ private fun Sweetening(tuning: Tuning, kind: String, cents: List<Double>, preset
     }
 }
 
-/** The saved sweetened tunings for the instrument type: what's saved, the one in use (top string first) and what to do with them. */
+/** The saved sweeter tuning offsets for the instrument type: what's saved, the one in use (top string first) and what to do with them. */
 private class PresetActions(
     val saved: List<SweetenPreset>,
     val inUse: List<Double>,
@@ -581,7 +581,7 @@ private class PresetActions(
 )
 
 /**
- * The user's own sweetened tunings for the instrument type ([kind]): a menu to put one in use or delete it,
+ * The user's own sweeter tuning offsets for the instrument type ([kind]): a menu to put one in use or delete it,
  * and a button to save the one in use under a name.
  */
 @Composable
@@ -593,7 +593,7 @@ private fun SweetenPresets(kind: String, moved: Boolean, presets: PresetActions)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (presets.saved.isEmpty()) {
             Text(
-                "Save a sweetening to switch back to it later.",
+                "Save a set of offsets to switch back to it later.",
                 Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else {
@@ -627,7 +627,7 @@ private fun SweetenPresets(kind: String, moved: Boolean, presets: PresetActions)
         val replaces = presets.saved.any { it.name == clean }
         AlertDialog(
             onDismissRequest = { naming = false },
-            title = { Text("Save this sweetening") },
+            title = { Text("Save these offsets") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
@@ -650,7 +650,7 @@ private fun SweetenPresets(kind: String, moved: Boolean, presets: PresetActions)
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text("Delete \"${p.name}\"?") },
-            text = { Text("The sweetening in use stays as it is.") },
+            text = { Text("The offsets in use stay as they are.") },
             confirmButton = { TextButton(onClick = { presets.onDelete?.invoke(p.name); deleting = null }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
         )
@@ -658,7 +658,7 @@ private fun SweetenPresets(kind: String, moved: Boolean, presets: PresetActions)
 }
 
 
-/** How far a sweetened tuning may move a string, cents. */
+/** How far a sweeter tuning offset may move a string, cents. */
 const val MAX_SWEETEN_CENTS = 20.0
 
 /** A small pill for Auto or a string: outlined, filled when picked, its text bold when it's the string heard. */

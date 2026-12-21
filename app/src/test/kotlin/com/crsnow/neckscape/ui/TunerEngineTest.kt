@@ -100,7 +100,7 @@ class TunerEngineTest {
         assertEquals(TUNER_THRESHOLD_DB, repo.thresholdDb)
     }
 
-    @Test fun `sweetening is kept per instrument type`() {
+    @Test fun `tuning offsets are kept per instrument type`() {
         val repo = TunerSettingsRepository(MapStore())
         repo.setSweetening("Guitar", listOf(-2.3, -2.1, 0.0, -0.4))
         assertEquals(listOf(-2.3, -2.1, 0.0, -0.4), repo.sweetening("Guitar"))
@@ -127,7 +127,7 @@ class TunerEngineTest {
         assertEquals(mapOf("Bass" to listOf(-1.0)), again.tunerSweeten)
     }
 
-    @Test fun `sweetened presets are saved, put in use and deleted per instrument type`() {
+    @Test fun `offset presets are saved, put in use and deleted per instrument type`() {
         val store = MapStore()
         val vm = NeckScapeViewModel().apply { attachTunerSettings(TunerSettingsRepository(store)) }
         vm.setTunerSweeten("Guitar", listOf(-2.0, -1.5, 0.0))

@@ -199,7 +199,7 @@ class PitchTest {
         assertTrue(tuned.strings.isEmpty())
     }
 
-    @Test fun `a sweetened tuning moves each string's target`() {
+    @Test fun `sweeter tuning offsets move each string's target`() {
         val standard = Tunings.all.first()
         // The B string (index 4) 2 cents flat: a B 2 cents flat reads in tune, a true B reads 2 sharp.
         val sweet = listOf(0.0, 0.0, 0.0, 0.0, -2.0, -2.3)

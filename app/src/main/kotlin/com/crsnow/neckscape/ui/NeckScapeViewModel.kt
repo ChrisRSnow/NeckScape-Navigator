@@ -120,9 +120,9 @@ data class UiState(
     val tunerThresholdDb: Int = TUNER_THRESHOLD_DB,
     /** Whether the tuner leaves out the room's steady tones it has measured. */
     val tunerIgnoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
-    /** Sweetened tunings by instrument type: each string's offset in cents, the top string first. */
+    /** Sweeter tuning offsets by instrument type: each string's offset in cents, the top string first. */
     val tunerSweeten: Map<String, List<Double>> = emptyMap(),
-    /** The user's saved sweetened tunings by instrument type. */
+    /** The user's saved sweeter tuning offsets by instrument type. */
     val tunerPresets: Map<String, List<SweetenPreset>> = emptyMap(),
     /** The microphone's response file the tuner corrects for: its name and points; null for none. */
     val tunerMicResponse: Pair<String, MicResponse>? = null,
@@ -462,7 +462,7 @@ class NeckScapeViewModel : ViewModel() {
     }
 
     /**
-     * Saves an instrument type's sweetening in use as a preset under [name]; one of the same name is
+     * Saves an instrument type's offsets in use as a preset under [name]; one of the same name is
      * replaced. A blank name saves nothing.
      */
     fun saveTunerPreset(kind: String, name: String) {

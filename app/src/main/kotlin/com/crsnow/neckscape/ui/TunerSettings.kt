@@ -6,8 +6,8 @@ import com.crsnow.neckscape.theory.TunerInstruments
 
 /**
  * The tuner's settings, kept between launches in a [SettingsStore] (private preferences on
- * Android, the settings file on desktop): concert pitch, sensitivity, room tones and sweetened
- * tunings. The one place that knows their keys, defaults and ranges; [NeckScapeViewModel] loads
+ * Android, the settings file on desktop): concert pitch, sensitivity, room tones and sweeter
+ * tuning offsets. The one place that knows their keys, defaults and ranges; [NeckScapeViewModel] loads
  * them at start ([NeckScapeViewModel.attachTunerSettings]) and saves each change.
  */
 class TunerSettingsRepository(private val store: SettingsStore) {
@@ -23,7 +23,7 @@ class TunerSettingsRepository(private val store: SettingsStore) {
         get() = store.get(KEY_IGNORE_ROOM_TONES)?.toBooleanStrictOrNull() ?: TUNER_IGNORE_ROOM_TONES
         set(value) = store.put(KEY_IGNORE_ROOM_TONES, value.toString())
 
-    /** A sweetened tuning for an instrument type ([kind]): each string's offset in cents, the top string first. */
+    /** Sweeter tuning offsets for an instrument type ([kind]): each string's offset in cents, the top string first. */
     fun sweetening(kind: String): List<Double> =
         store.get(KEY_SWEETEN + kind)?.split(",")?.mapNotNull { it.trim().toDoubleOrNull() }
             ?.map { it.coerceIn(-MAX_SWEETEN_CENTS, MAX_SWEETEN_CENTS) } ?: emptyList()
@@ -31,11 +31,11 @@ class TunerSettingsRepository(private val store: SettingsStore) {
     fun setSweetening(kind: String, cents: List<Double>) =
         store.put(KEY_SWEETEN + kind, cents.joinToString(",") { it.coerceIn(-MAX_SWEETEN_CENTS, MAX_SWEETEN_CENTS).toString() })
 
-    /** Every type's sweetening that has any. */
+    /** Every type's offsets, for the types that have any. */
     fun sweetenings(): Map<String, List<Double>> = KINDS.associateWith(::sweetening).filterValues { it.isNotEmpty() }
 
     /**
-     * The user's saved sweetened tunings for an instrument type ([kind]), in the order saved. Kept one to a
+     * The user's saved sweeter tuning offsets for an instrument type ([kind]), in the order saved. Kept one to a
      * line, the name then a tab then the offsets; a line that doesn't read back is skipped.
      */
     fun sweetenPresets(kind: String): List<SweetenPreset> =
@@ -67,7 +67,7 @@ class TunerSettingsRepository(private val store: SettingsStore) {
         }
 
     companion object {
-        /** The instrument types the tuner keeps a sweetening for: the neck's guitar or bass, and the bowed instruments. */
+        /** The instrument types the tuner keeps offsets for: the neck's guitar or bass, and the bowed instruments. */
         val KINDS: List<String> = listOf("Guitar", "Bass") + TunerInstruments.all.map { it.name }
         private const val KEY_REFERENCE_A = "tuner.referenceA"
         private const val KEY_THRESHOLD = "tuner.thresholdDb"
@@ -79,9 +79,9 @@ class TunerSettingsRepository(private val store: SettingsStore) {
     }
 }
 
-/** A sweetened tuning the user saved under a [name]: each string's offset in cents, the top string first. */
+/** Sweeter tuning offsets the user saved under a [name]: each string's offset in cents, the top string first. */
 data class SweetenPreset(val name: String, val cents: List<Double>) {
-    /** Whether it's the same as a sweetening in use: trailing zeros (strings left alone) don't count. */
+    /** Whether it's the same as the offsets in use: trailing zeros (strings left alone) don't count. */
     fun matches(sweeten: List<Double>) = cents.dropLastWhile { it == 0.0 } == sweeten.dropLastWhile { it == 0.0 }
 
     companion object {

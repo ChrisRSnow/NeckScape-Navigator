@@ -34,7 +34,7 @@ import com.crsnow.neckscape.ui.NotePlayer
 fun main() = application {
     val player = remember { NotePlayer(JvmAudioOutput()) }
     val mic = remember { JvmAudioInput() }
-    // One settings file for the bridge (token) and the tuner (concert pitch, sensitivity, sweetening).
+    // One settings file for the bridge (token) and the tuner (concert pitch, sensitivity, tuning offsets).
     val settings = remember { FileSettings(configDir().resolve("settings.properties")) }
     val viewModel = remember {
         NeckScapeViewModel().also {

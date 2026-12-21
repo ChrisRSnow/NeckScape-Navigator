@@ -1037,7 +1037,7 @@ const val OFF_STRING_SEMITONES = 1.0
  * a semitone, so the target doesn't flicker on a note between two strings. A note more than
  * [OFF_STRING_SEMITONES] from it isn't that string's at all (A4 on a guitar was "+500 ¢ · tune
  * down" against the top E, a 12th-fret note "+1200 ¢"), unless the string was picked.
- * [sweeten]: each string's target moved by that many cents (a sweetened tuning), lowest string first.
+ * [sweeten]: each string's target moved by that many cents (sweeter tuning offsets), lowest string first.
  */
 fun tunerReading(
     hz: Double, tuning: Tuning, locked: Int? = null, previous: Int? = null, a4: Double = 440.0,
