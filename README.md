@@ -91,7 +91,13 @@ apps built from the same code.
   where the string's stiffness puts them; thinner bands show the 2nd and 4th partials
   against exact octaves. Bands fade and blur as they're heard less clearly.
   *Sweetened tuning* moves each string's target by tenths of a cent, per instrument
-  type (guitar, bass, or the bowed instrument picked), for the needle and the strobe.
+  type (guitar, bass, or the bowed instrument picked from the *Instrument* menu), for
+  the needle and the strobe; *Save as…* keeps one under a name, and the presets menu
+  switches between them. Under *Microphone*, a calibration file (frequency and dB
+  pairs, as REW or a measurement microphone's maker gives it) can be loaded: the
+  tuner lifts what the microphone hears weakly, up to 20 dB, so partials at different
+  pitches compare as they sound, without moving the pitch it reads
+  (`theory/MicResponse.kt`). On a phone held upright the strobe's bands are deeper.
 - **Sound** — tap any fret to hear it; ▶ Play runs the scale up and down in the
   numbered order (tempo slider, 40–240 BPM), or strums the chord. A ring shows
   the note(s) sounding. Stepping to a shape strums it.
@@ -242,7 +248,7 @@ the microphone, for comparing them.
 | `notation/Glyphs.kt` | **Generated** by `tools/gen_glyphs.py` — Bravura music symbols + DejaVu Sans letters as vector outlines |
 | `app/.../ui/` | Compose screen, fretboard canvas, ViewModel — **shared with desktop** |
 | `ui/TunerEngine.kt` | The tuner's orchestration: microphone → tracker and strobe on the mic's thread, readings published as state; `Tuner.kt` only draws them |
-| `ui/TunerSettings.kt` | `TunerSettingsRepository`: the tuner's saved settings (concert pitch, sensitivity, room tones, sweetening) over the platform's `SettingsStore`; the ViewModel loads and saves through it |
+| `ui/TunerSettings.kt` | `TunerSettingsRepository`: the tuner's saved settings (concert pitch, sensitivity, room tones, sweetening and its presets, the microphone response file) over the platform's `SettingsStore`; the ViewModel loads and saves through it |
 | `app/.../` (root) | Android-only: `MainActivity`, theme, `AndroidAudioOutput` |
 | `desktop/` | Compiles `theory/`, `notation/` and `ui/` directly; adds `Main.kt`, `JvmAudioInput` and `JvmAudioOutput` |
 

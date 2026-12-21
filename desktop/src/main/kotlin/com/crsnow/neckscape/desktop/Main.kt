@@ -83,7 +83,17 @@ fun main() = application {
                     }
                 }
             }
-            val opener = remember(window) { FileOpener { onFile -> pickFile(window)?.let { onFile(it.name, it.readBytes()) } } }
+            val opener = remember(window) {
+                object : FileOpener {
+                    override fun open(onFile: (name: String, bytes: ByteArray) -> Unit) {
+                        pickFile(window)?.let { onFile(it.name, it.readBytes()) }
+                    }
+
+                    override fun openAny(onFile: (name: String, bytes: ByteArray) -> Unit) {
+                        pickFile(window, "Open a microphone response file", songsOnly = false)?.let { onFile(it.name, it.readBytes()) }
+                    }
+                }
+            }
             CompositionLocalProvider(
                 LocalNotePlayer provides player,
                 LocalFileSaver provides saver,
@@ -111,10 +121,10 @@ private fun saveAndOpen(parent: java.awt.Frame, name: String, bytes: ByteArray) 
     }
 }
 
-/** Asks for a song file to open; null if the user cancels or the file is too big. */
-private fun pickFile(parent: java.awt.Frame): File? {
-    val dialog = FileDialog(parent, "Open a song or tab", FileDialog.LOAD).apply {
-        setFilenameFilter { _, name -> Importers.formatFor(name) != null }
+/** Asks for a file to open (a song file, unless not [songsOnly]); null if the user cancels or the file is too big. */
+private fun pickFile(parent: java.awt.Frame, title: String = "Open a song or tab", songsOnly: Boolean = true): File? {
+    val dialog = FileDialog(parent, title, FileDialog.LOAD).apply {
+        if (songsOnly) setFilenameFilter { _, name -> Importers.formatFor(name) != null }
         isVisible = true
     }
     val file = File(dialog.directory ?: return null, dialog.file ?: return null)

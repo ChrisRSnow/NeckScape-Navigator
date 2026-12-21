@@ -3,6 +3,7 @@ package com.crsnow.neckscape.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.crsnow.neckscape.theory.ChordType
+import com.crsnow.neckscape.theory.MicResponse
 import com.crsnow.neckscape.theory.Chords
 import com.crsnow.neckscape.song.BridgeError
 import com.crsnow.neckscape.song.Importers
@@ -121,6 +122,10 @@ data class UiState(
     val tunerIgnoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
     /** Sweetened tunings by instrument type: each string's offset in cents, the top string first. */
     val tunerSweeten: Map<String, List<Double>> = emptyMap(),
+    /** The user's saved sweetened tunings by instrument type. */
+    val tunerPresets: Map<String, List<SweetenPreset>> = emptyMap(),
+    /** The microphone's response file the tuner corrects for: its name and points; null for none. */
+    val tunerMicResponse: Pair<String, MicResponse>? = null,
     val leftHanded: Boolean = false,
     val diatonicSevenths: Boolean = false,
     /** Index into the voicing list, or -1 to show every chord tone. */
@@ -428,6 +433,8 @@ class NeckScapeViewModel : ViewModel() {
                 tunerThresholdDb = repository.thresholdDb,
                 tunerIgnoreRoomTones = repository.ignoreRoomTones,
                 tunerSweeten = repository.sweetenings(),
+                tunerPresets = repository.allSweetenPresets(),
+                tunerMicResponse = repository.micResponse,
             )
         }
     }
@@ -452,6 +459,42 @@ class NeckScapeViewModel : ViewModel() {
     fun setTunerSweeten(kind: String, cents: List<Double>) {
         tunerSettings?.setSweetening(kind, cents)
         edit { copy(tunerSweeten = if (cents.isEmpty()) tunerSweeten - kind else tunerSweeten + (kind to cents)) }
+    }
+
+    /**
+     * Saves an instrument type's sweetening in use as a preset under [name]; one of the same name is
+     * replaced. A blank name saves nothing.
+     */
+    fun saveTunerPreset(kind: String, name: String) {
+        val clean = SweetenPreset.clean(name)
+        if (clean.isEmpty()) return
+        val preset = SweetenPreset(clean, state.value.tunerSweeten[kind].orEmpty().dropLastWhile { it == 0.0 })
+        setTunerPresets(kind, state.value.tunerPresets[kind].orEmpty().filterNot { it.name == clean } + preset)
+    }
+
+    fun deleteTunerPreset(kind: String, name: String) =
+        setTunerPresets(kind, state.value.tunerPresets[kind].orEmpty().filterNot { it.name == name })
+
+    private fun setTunerPresets(kind: String, presets: List<SweetenPreset>) {
+        tunerSettings?.setSweetenPresets(kind, presets)
+        edit { copy(tunerPresets = if (presets.isEmpty()) tunerPresets - kind else tunerPresets + (kind to presets)) }
+    }
+
+    /**
+     * Reads a microphone response file ([text], called [name]) for the tuner to correct for, replacing any
+     * before. Returns how many points it had, or null, with nothing changed, if it couldn't be read.
+     */
+    fun loadTunerMicResponse(name: String, text: String): Int? {
+        val response = MicResponse.parse(text) ?: return null
+        val entry = (name.trim().ifEmpty { "Microphone response" }) to response
+        tunerSettings?.micResponse = entry
+        edit { copy(tunerMicResponse = entry) }
+        return response.points
+    }
+
+    fun removeTunerMicResponse() {
+        tunerSettings?.micResponse = null
+        edit { copy(tunerMicResponse = null) }
     }
 
     fun selectTuning(index: Int) = edit { copy(tuningIndex = index, customTuning = null) }

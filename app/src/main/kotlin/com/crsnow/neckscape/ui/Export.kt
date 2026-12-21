@@ -41,6 +41,9 @@ val LocalFileSaver = staticCompositionLocalOf<FileSaver?> { null }
 /** Lets the user pick a file to open: a file dialog on desktop, the document picker on Android. */
 fun interface FileOpener {
     fun open(onFile: (name: String, bytes: ByteArray) -> Unit)
+
+    /** Any file, not only the song formats [open] offers: the tuner's microphone response file. */
+    fun openAny(onFile: (name: String, bytes: ByteArray) -> Unit) = open(onFile)
 }
 
 val LocalFileOpener = staticCompositionLocalOf<FileOpener?> { null }

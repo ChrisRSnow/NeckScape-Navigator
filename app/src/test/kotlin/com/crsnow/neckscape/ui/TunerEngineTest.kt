@@ -126,4 +126,37 @@ class TunerEngineTest {
         assertFalse(again.tunerIgnoreRoomTones)
         assertEquals(mapOf("Bass" to listOf(-1.0)), again.tunerSweeten)
     }
+
+    @Test fun `sweetened presets are saved, put in use and deleted per instrument type`() {
+        val store = MapStore()
+        val vm = NeckScapeViewModel().apply { attachTunerSettings(TunerSettingsRepository(store)) }
+        vm.setTunerSweeten("Guitar", listOf(-2.0, -1.5, 0.0))
+        vm.saveTunerPreset("Guitar", "  Open\tchords\n ")
+        vm.setTunerSweeten("Guitar", listOf(1.0))
+        vm.saveTunerPreset("Guitar", "Bright, high")
+        vm.saveTunerPreset("Guitar", "   ")
+        assertEquals(listOf("Open chords", "Bright, high"), vm.state.value.tunerPresets["Guitar"]?.map { it.name })
+        assertEquals(listOf(-2.0, -1.5), vm.state.value.tunerPresets["Guitar"]!![0].cents)
+        assertNull(vm.state.value.tunerPresets["Bass"])
+        vm.deleteTunerPreset("Guitar", "Bright, high")
+        val again = NeckScapeViewModel().apply { attachTunerSettings(TunerSettingsRepository(store)) }.state.value
+        assertEquals(mapOf("Guitar" to listOf(SweetenPreset("Open chords", listOf(-2.0, -1.5)))), again.tunerPresets)
+        assertTrue(again.tunerPresets["Guitar"]!![0].matches(listOf(-2.0, -1.5, 0.0)))
+        // A damaged line is skipped, the rest kept.
+        store.map["tuner.sweetenPresets.Bass"] = "Good\t-1.0,2.0\nno tab here\nBad\t1.0,x"
+        assertEquals(listOf(SweetenPreset("Good", listOf(-1.0, 2.0))), TunerSettingsRepository(store).sweetenPresets("Bass"))
+    }
+
+    @Test fun `a microphone response file is loaded, kept and removed`() {
+        val store = MapStore()
+        val vm = NeckScapeViewModel().apply { attachTunerSettings(TunerSettingsRepository(store)) }
+        assertNull(vm.loadTunerMicResponse("notes.txt", "nothing to read here"))
+        assertNull(vm.state.value.tunerMicResponse)
+        assertEquals(3, vm.loadTunerMicResponse("umik.txt", "\"Sens Factor =-1.2dB\"\n20 -6\n1000 0\n10000 2.5\n"))
+        val again = NeckScapeViewModel().apply { attachTunerSettings(TunerSettingsRepository(store)) }.state.value.tunerMicResponse
+        assertEquals("umik.txt", again?.first)
+        assertEquals(6.0, again!!.second.correctionDb(20.0), 1e-9)
+        vm.removeTunerMicResponse()
+        assertNull(NeckScapeViewModel().apply { attachTunerSettings(TunerSettingsRepository(store)) }.state.value.tunerMicResponse)
+    }
 }

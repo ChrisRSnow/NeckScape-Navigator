@@ -572,6 +572,12 @@ fun NeckScapeScreen(vm: NeckScapeViewModel = viewModel()) {
         onIgnoreRoomTones = vm::setTunerIgnoreRoomTones,
         sweetenings = state.tunerSweeten,
         onSweeten = vm::setTunerSweeten,
+        presets = state.tunerPresets,
+        onSavePreset = vm::saveTunerPreset,
+        onDeletePreset = vm::deleteTunerPreset,
+        micResponse = state.tunerMicResponse,
+        onLoadMicResponse = vm::loadTunerMicResponse,
+        onRemoveMicResponse = vm::removeTunerMicResponse,
     ) { showTuner = false }
     if (showTuningEditor) TuningEditor(state, vm) { showTuningEditor = false }
 }

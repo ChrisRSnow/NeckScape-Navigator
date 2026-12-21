@@ -18,8 +18,8 @@ android {
         applicationId = "com.crsnow.neckscape"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "1.13.0"
+        versionCode = 17
+        versionName = "1.14.0"
     }
 
     signingConfigs {

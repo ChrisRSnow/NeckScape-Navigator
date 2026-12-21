@@ -1,5 +1,6 @@
 package com.crsnow.neckscape.ui
 
+import com.crsnow.neckscape.theory.MicResponse
 import com.crsnow.neckscape.theory.PitchTracker
 import com.crsnow.neckscape.theory.Strobe
 import com.crsnow.neckscape.theory.StrobeView
@@ -44,7 +45,7 @@ const val TUNER_SAMPLE_RATE = 44_100
  * The tuner's orchestration, apart from how it's drawn: the microphone ([AudioInput]) feeding a
  * [PitchTracker] and a [Strobe] on the microphone's thread, with what they read published as
  * state for the screen. [start] begins listening for an instrument whose lowest string is
- * `lowestHz`; [stop] ends it. Settings ([thresholdDb], [ignoreRoomTones]) reach a running tracker
+ * `lowestHz`; [stop] ends it. Settings ([thresholdDb], [ignoreRoomTones], [micResponse]) reach a running tracker
  * at once, and [aimHz] is the note the strobe compares with (0 for none).
  *
  * Called on the main thread; [hz] and the rest are updated from the microphone's.
@@ -93,6 +94,13 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
             listening.get()?.ignoreRoomTones = value
         }
 
+    /** The microphone's measured response, corrected for in what's read; null for none. */
+    @Volatile var micResponse: MicResponse? = null
+        set(value) {
+            field = value
+            listening.get()?.micResponse = value
+        }
+
     /** Whether there's a microphone to listen with at all. */
     val canListen: Boolean get() = input != null
 
@@ -105,6 +113,7 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
         val tracker = PitchTracker(TUNER_SAMPLE_RATE, lowestHz).apply {
             overFloorDb = thresholdDb.toDouble()
             ignoreRoomTones = this@TunerEngine.ignoreRoomTones
+            micResponse = this@TunerEngine.micResponse
         }
         listening.set(tracker)
         _error.value = null

@@ -93,6 +93,19 @@ class PitchDetector(val frame: Int = FRAME) {
     val floor: DoubleArray? get() = if (floorValid) local else null
     private var floorValid = false
 
+    /**
+     * The microphone's measured response, corrected for in every frame's levels before anything is read
+     * from them; null for none. May be changed from any thread: the next [detect] uses it.
+     */
+    @Volatile var micResponse: MicResponse? = null
+    /** The correction per bin the last [detect] applied, dB (null for none), and what it was made from. */
+    private var correction: DoubleArray? = null
+    private var correctionFrom: MicResponse? = null
+    private var correctionRate = 0
+
+    /** The correction, dB, the last [detect] added at bin [k]: 0 without a [micResponse]. */
+    internal fun correctionDb(k: Int): Double = correction?.getOrNull(k) ?: 0.0
+
     /** Whether the last [detect]'s pitch was short of the sensitivity, read through [SERIES_RELIEF_DB]. */
     var relieved = false
         private set
@@ -122,7 +135,14 @@ class PitchDetector(val frame: Int = FRAME) {
         val top = minOf(16_000.0, sampleRate * 0.48)
         val kMin = maxOf(2, ceil(MIN_HZ / binHz).toInt())
         val kMax = minOf(frame / 2 - 3, (top / binHz).toInt())
-        for (k in kMin - 2..kMax + 2) db[k] = 10 * log10(re[k] * re[k] + im[k] * im[k] + 1e-30) - fullScale
+        val response = micResponse
+        if (response !== correctionFrom || sampleRate != correctionRate) {
+            correction = response?.perBin(frame, sampleRate)
+            correctionFrom = response
+            correctionRate = sampleRate
+        }
+        val c = correction
+        for (k in kMin - 2..kMax + 2) db[k] = 10 * log10(re[k] * re[k] + im[k] * im[k] + 1e-30) - fullScale + (c?.get(k) ?: 0.0)
 
         val floor = noiseFloor(kMin, kMax)
         localFloor(kMin, kMax, floor)
@@ -685,6 +705,11 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
      */
     @Volatile var overFloorDb = PitchDetector.OVER_FLOOR_DB
 
+    /** The microphone's measured response, corrected for in what's read: see [PitchDetector.micResponse]. */
+    var micResponse: MicResponse?
+        get() = detector.micResponse
+        set(value) { detector.micResponse = value }
+
     /** How far the latest frame's loudest peak stood over the noise around it, in dB (NaN for none): see [overFloorDb]. */
     val marginDb: Double get() = detector.marginDb
 
@@ -695,7 +720,9 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
      */
     fun noiseDb(hz: Double, bandwidthHz: Double): Double? {
         val f = detector.floor ?: return null
-        val floor = f.getOrNull((hz * detector.frame / sampleRate).roundToInt()) ?: return null
+        val k = (hz * detector.frame / sampleRate).roundToInt()
+        // As the microphone gave it: the strobe measures partials without the response's correction.
+        val floor = (f.getOrNull(k) ?: return null) - detector.correctionDb(k)
         // The floor is a bin of a Hann window, 1.5 bins wide in noise, and sits a little under the noise's mean.
         return floor + FLOOR_UNDER_MEAN_DB + 10 * log10(bandwidthHz / (1.5 * sampleRate / detector.frame))
     }
