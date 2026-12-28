@@ -129,7 +129,7 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
         tracker.onFrame = { frame ->
             log?.frame(frame)
             matching.get()?.let { m ->
-                val match = m.add(frame.hz, frame.sure)
+                val match = m.add(frame.hz, frame.sure && tracker.speed == 0.0)
                 if (match != null && matching.compareAndSet(m, null)) _matched.value = match
             }
         }

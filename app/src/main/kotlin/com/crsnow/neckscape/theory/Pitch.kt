@@ -759,8 +759,8 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
     private var write = 0
     private var filled = 0
     private var sinceLast = 0
-    private val recent = ArrayDeque<Double>()
-    private val outliers = ArrayList<Double>()
+    private val recent = ArrayDeque<Reading>()
+    private val outliers = ArrayList<Reading>()
     private var misses = 0
     /** A note was just plucked: its first readings replace the last note's, once two agree. */
     private var plucked = false
@@ -801,6 +801,9 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
     /** The steadied frequency, or null when nothing clear has been heard lately. */
     var hz: Double? = null
         private set
+
+    /** How fast [hz] was moving at the latest analysis, in cents a second (+ rising), as a string is turned; 0 for one at rest. */
+    val speed: Double get() = turning.speed
 
     /**
      * The sensitivity: how far a frame's loudest peak must stand over the noise around it, in dB,
@@ -883,6 +886,8 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
     /** For the low instruments, the usual frame, to follow a note their long one has found: see [settle]. */
     private val follow = if (detector.frame > PitchDetector.FRAME) PitchDetector(PitchDetector.FRAME) else null
     private val followed = follow?.let { FloatArray(it.span) }
+    private val pitchSpeed = PitchSpeed(sampleRate)
+    private val turning = TurningString(sampleRate)
 
     /**
      * Each note's string stiffness B (by MIDI note), from its last readings with enough partials to
@@ -990,6 +995,8 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
             ringing.plucked(hz, now)
             held.plucked()
         }
+        // How far back the middle of what's read is.
+        var age = detector.span / 2
         val found = (if (detector.onset) null else ringing.choose(all, hz, detector.heardPeaks, now, detector::without)).let { long ->
             // A low instrument's long frame (to part a low note's close partials) is slow to follow a string
             // being turned, and loses a fading one. Once it has found the note, the usual frame, looking only
@@ -999,7 +1006,7 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
                 (long != null && abs(cents(long.hz, current)) > OUTLIER_CENTS)) return@let long
             latest.copyInto(followed, 0, latest.size - followed.size, latest.size)
             follow.detect(followed, sampleRate, minHz = current / SEMITONE, maxHz = current * SEMITONE, stiffness = known, overFloorDb = overFloor, roomTones = ignore)
-                ?.takeIf { abs(cents(it.hz, current)) <= OUTLIER_CENTS } ?: long
+                ?.takeIf { abs(cents(it.hz, current)) <= OUTLIER_CENTS }?.also { age = follow.span / 2 } ?: long
         }
         if (detector.onset) onsetAt = now
         val pitch = secondSay(if (detector.onset) null else held.read(found, hz, detector.heardPeaks, now, another = ringing.under != null, detector::overFloor))
@@ -1026,42 +1033,46 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
                 outliers.clear()
                 holding = false
                 hz = null
+                turning.reset()
             }
             return
         }
         misses = 0
+        val reading = reading(pitch, now - age)
         if (plucked) {
             plucked = false
             holding = true
             recent.clear()
             outliers.clear()
+            turning.reset()
         }
         if (recent.isEmpty()) {
             // A new note's first reading, wrong more often than any after it, waits for one that agrees: on the
             // corpus, that hid most of the wrong readings in a note's first moments, for 20 to 50 ms more to settle.
-            if (outliers.isEmpty() || abs(cents(pitch.hz, outliers.last())) > OUTLIER_CENTS) {
+            if (outliers.isEmpty() || abs(cents(pitch.hz, outliers.last().hz)) > OUTLIER_CENTS) {
                 outliers.clear()
-                outliers += pitch.hz
+                outliers += reading
                 return
             }
             recent.addAll(outliers)
             outliers.clear()
             holding = false
         }
-        val median = recent.sorted().getOrNull(recent.size / 2)
+        val median = recent.map { it.hz }.sorted().getOrNull(recent.size / 2)
         if (median != null && abs(cents(pitch.hz, median)) > OUTLIER_CENTS) {
             // Off from the recent readings: noise, or a new note if it keeps happening.
             // Only outliers that agree with each other add up to one.
-            if (outliers.isNotEmpty() && abs(cents(pitch.hz, outliers.last())) > OUTLIER_CENTS) outliers.clear()
-            outliers += pitch.hz
+            if (outliers.isNotEmpty() && abs(cents(pitch.hz, outliers.last().hz)) > OUTLIER_CENTS) outliers.clear()
+            outliers += reading
             val slip = listOf(2.0, 0.5, 3.0, 1 / 3.0).any { abs(cents(pitch.hz, median * it)) < OUTLIER_CENTS }
             if (outliers.size < if (slip) SLIP_FRAMES else NEW_NOTE_FRAMES) return
             recent.clear()
             recent.addAll(outliers)
             outliers.clear()
+            turning.reset()
         } else {
             outliers.clear()
-            recent.addLast(pitch.hz)
+            recent.addLast(reading)
             while (recent.size > MEDIAN_OF) recent.removeFirst()
         }
         if (pitch.partials >= STIFF_PARTIALS && pitch.inharmonicity > 0) {
@@ -1069,9 +1080,15 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
             seen.addLast(pitch.inharmonicity)
             if (seen.size > MEDIAN_OF) seen.removeFirst()
         }
-        hz = recent.sorted()[recent.size / 2]
-        sure = outliers.isEmpty() && recent.size >= SURE_READINGS &&
-            recent.takeLast(SURE_READINGS).let { r -> cents(r.max(), r.min()) <= SURE_CENTS }
+        hz = turning.pitch(recent, now)
+        sure = outliers.isEmpty() && recent.size >= SURE_READINGS && turning.spread <= SURE_CENTS
+    }
+
+    /** [pitch] with how fast it was moving over the last [PitchDetector.FRAME], once all of that is past the pluck's attack. */
+    private fun reading(pitch: Pitch, at: Long): Reading {
+        val whole = sinceOnset < 0 || sinceOnset * HOP >= PitchDetector.FRAME - detector.frame / 2 + HOP
+        val speed = (if (whole) pitchSpeed.read(latest, pitch) else null) ?: return Reading(pitch.hz, at)
+        return Reading(pitch.hz, at, speed, pitchSpeed.error)
     }
 
     companion object {

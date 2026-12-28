@@ -5,7 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -817,7 +817,14 @@ private const val STROBE_REFERENCE_HZ = 440.0
 /** −50 … +50 cents, with the in-tune band shaded and a needle at [cents] (none when nothing's heard), [alpha] dimmed. */
 @Composable
 private fun CentsMeter(cents: Double?, alpha: Float = 1f) {
-    val needle by animateFloatAsState((cents ?: 0.0).coerceIn(-50.0, 50.0).toFloat(), label = "needle")
+    // It appears where the note is, and glides from there from reading to reading.
+    val needle = remember { Animatable(0f) }
+    var shown by remember { mutableStateOf(false) }
+    val aim = cents?.coerceIn(-50.0, 50.0)?.toFloat()
+    LaunchedEffect(aim) {
+        if (aim != null) if (shown) needle.animateTo(aim) else needle.snapTo(aim)
+        shown = aim != null
+    }
     val scale = MaterialTheme.colorScheme.onSurfaceVariant
     val track = MaterialTheme.colorScheme.surfaceContainerHighest
     Canvas(Modifier.fillMaxWidth().height(48.dp)) {
@@ -829,10 +836,11 @@ private fun CentsMeter(cents: Double?, alpha: Float = 1f) {
             val long = c % 50 == 0
             drawLine(scale.copy(alpha = if (c == 0) 1f else 0.5f), Offset(x(c.toFloat()), mid + 9.dp.toPx()), Offset(x(c.toFloat()), mid + (if (long) 18 else 14).dp.toPx()), 1.5f.dp.toPx())
         }
-        if (cents != null) {
+        if (cents != null && shown) {
             val color = centsColor(cents).copy(alpha = alpha)
-            drawLine(color, Offset(x(needle), 0f), Offset(x(needle), mid + 8.dp.toPx()), 4.dp.toPx())
-            drawCircle(color, 6.dp.toPx(), Offset(x(needle), mid))
+            val at = x(needle.value)
+            drawLine(color, Offset(at, 0f), Offset(at, mid + 8.dp.toPx()), 4.dp.toPx())
+            drawCircle(color, 6.dp.toPx(), Offset(at, mid))
         }
     }
 }

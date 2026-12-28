@@ -68,7 +68,10 @@ apps built from the same code.
   between notes or as a note dies away (a tone already sounding when the tuner
   opens waits for a pluck). On the low instruments a shorter frame follows a
   note once the long one has found it, so a string being turned reads as quickly
-  as a guitar's. Outlier rejection and a median keep the needle steady, a new
+  as a guitar's. How fast the pitch is moving is measured too, from how each partial's
+  phase bends within a frame, so while a string is turned the needle shows where it is
+  now, not where it was a tenth of a second ago (`theory/PitchSpeed.kt`,
+  `theory/TurningString.kt`). Outlier rejection and a median keep the needle steady, a new
   pluck takes over as soon as two readings agree, and the reading is dimmed until it
   settles. A string still ringing doesn't get in the next one's way: two a fourth or a
   fifth apart share a harmonic series (a guitar's open B and E together can read as
