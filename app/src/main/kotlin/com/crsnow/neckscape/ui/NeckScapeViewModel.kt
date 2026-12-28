@@ -43,6 +43,7 @@ import com.crsnow.neckscape.theory.scaleIndices
 import com.crsnow.neckscape.theory.fitsIn
 import com.crsnow.neckscape.theory.scaleFor
 import com.crsnow.neckscape.theory.tonicChord
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -70,8 +71,11 @@ enum class ViewMode { Scale, Chord, Arpeggio, Note, Song }
 enum class Display { Fretboard, Tab, Score }
 enum class LabelMode { Notes, Intervals }
 
-const val MIN_REFERENCE_A = 415
-const val MAX_REFERENCE_A = 466
+const val MIN_REFERENCE_A = 415.0
+const val MAX_REFERENCE_A = 466.0
+
+/** The concert pitch nearest [hz] that can be set: in range, to a tenth of a hertz (0.4 cents). */
+fun concertPitch(hz: Double) = (hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A) * 10).roundToInt() / 10.0
 
 /** The tuner's sensitivity: how far a sound must stand over the room's noise to be a note, dB. */
 const val TUNER_THRESHOLD_DB = 30
@@ -115,7 +119,7 @@ data class UiState(
     /** The playback sound. */
     val instrument: Instrument = Instrument.Acoustic,
     /** Concert pitch: A4 in Hz, for playback and the tuner (orchestras use 442, period ensembles 415). */
-    val referenceA: Int = 440,
+    val referenceA: Double = 440.0,
     /** The tuner's sensitivity: how far a sound must stand over the room's noise to be read as a note, dB. */
     val tunerThresholdDb: Int = TUNER_THRESHOLD_DB,
     /** Whether the tuner leaves out the room's steady tones it has measured. */
@@ -439,8 +443,8 @@ class NeckScapeViewModel : ViewModel() {
         }
     }
 
-    fun setReferenceA(hz: Int) {
-        val a = hz.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A)
+    fun setReferenceA(hz: Double) {
+        val a = concertPitch(hz)
         tunerSettings?.referenceA = a
         edit { copy(referenceA = a) }
     }

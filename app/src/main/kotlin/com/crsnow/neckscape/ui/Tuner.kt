@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.clip
+import com.crsnow.neckscape.theory.PitchMatch
 import com.crsnow.neckscape.theory.Strobe
 import com.crsnow.neckscape.theory.StrobeView
 import kotlin.math.log2
@@ -44,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -111,8 +113,8 @@ private fun centsColor(cents: Double) = when {
 fun TunerDialog(
     neck: Tuning,
     neckName: String,
-    referenceA: Int = 440,
-    onReferenceA: ((Int) -> Unit)? = null,
+    referenceA: Double = 440.0,
+    onReferenceA: ((Double) -> Unit)? = null,
     thresholdDb: Int = TUNER_THRESHOLD_DB,
     onThresholdDb: ((Int) -> Unit)? = null,
     ignoreRoomTones: Boolean = TUNER_IGNORE_ROOM_TONES,
@@ -221,7 +223,7 @@ fun TunerDialog(
         onDismiss()
     }
 
-    val reading = hz?.let { tunerReading(it, tuning, locked, previous, referenceA.toDouble(), perString) }
+    val reading = hz?.let { tunerReading(it, tuning, locked, previous, referenceA, perString) }
     // The strobe compares with the string being tuned, or the note itself when it's near no string, and keeps
     // the last one while nothing's heard, as the note fades.
     // A string's target carries its tuning offset, in cents (a note near no string is plain equal temperament).
@@ -256,7 +258,7 @@ fun TunerDialog(
                     { it?.name?.substringBefore(" (") ?: neckKind }, { it == other }, Modifier.fillMaxWidth(),
                 ) { other = it }
                 Text(
-                    tuningName + if (referenceA != 440) "  ·  A4 = $referenceA Hz" else "",
+                    tuningName + if (referenceA != 440.0) "  ·  A4 = ${referenceText(referenceA)}" else "",
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 when {
@@ -311,7 +313,7 @@ fun TunerDialog(
                         }
                     }
                 }
-                onReferenceA?.let { ReferencePitch(referenceA, it) }
+                onReferenceA?.let { ReferencePitch(referenceA, it, engine.takeIf { input != null }?.let { matchFor(it, referenceA, onReferenceA) }) }
                 onSweeten?.let { change ->
                     val presetActions = PresetActions(
                         presets[kind].orEmpty(), sweeten,
@@ -506,25 +508,76 @@ private fun RecordSwitch(on: Boolean, seconds: Double, onChange: (Boolean) -> Un
 private fun clock(seconds: Double) = "%d:%02d".format(seconds.toInt() / 60, seconds.toInt() % 60)
 
 /**
- * Concert pitch: A4 in Hz, a hertz at a time or one of the usual ones (432,
- * 440, the 442–443 many orchestras tune to, the 415 of baroque ensembles).
+ * Concert pitch: A4 in Hz, a hertz or a tenth at a time, one of the usual ones (432,
+ * 440, the 442–443 many orchestras tune to, the 415 of baroque ensembles), or, given
+ * a [match], what another instrument is at, from a note played on it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ReferencePitch(hz: Int, onChange: (Int) -> Unit) {
+fun ReferencePitch(hz: Double, onChange: (Double) -> Unit, match: PitchMatching? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Concert pitch", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            OutlinedButton(onClick = { onChange(hz - 1) }, enabled = hz > MIN_REFERENCE_A, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp)) { Text("−") }
-            Text("A4 = $hz Hz", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 6.dp))
-            OutlinedButton(onClick = { onChange(hz + 1) }, enabled = hz < MAX_REFERENCE_A, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp)) { Text("+") }
+        // The label goes on a line of its own where a phone hasn't the width for both.
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Concert pitch", Modifier.align(Alignment.CenterVertically).padding(end = 4.dp), style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for ((label, step) in listOf("−1" to -1.0, "−.1" to -0.1)) {
+                    OutlinedButton(onClick = { onChange(hz + step) }, enabled = hz > MIN_REFERENCE_A, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp)) { Text(label) }
+                }
+                Text("A4 = ${referenceText(hz)}", Modifier.width(102.dp), textAlign = TextAlign.Center, maxLines = 1, softWrap = false, style = MaterialTheme.typography.titleSmall)
+                for ((label, step) in listOf("+.1" to 0.1, "+1" to 1.0)) {
+                    OutlinedButton(onClick = { onChange(hz + step) }, enabled = hz < MAX_REFERENCE_A, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(40.dp)) { Text(label) }
+                }
+            }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (preset in listOf(415, 432, 440, 442, 443)) {
-                FilterChip(selected = hz == preset, onClick = { onChange(preset) }, label = { Text("$preset") })
+                FilterChip(selected = hz == preset.toDouble(), onClick = { onChange(preset.toDouble()) }, label = { Text("$preset") })
             }
         }
+        if (match != null) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    match.listening -> "Play a note on the other instrument, an A if you can, and let it ring."
+                    else -> match.said ?: "To tune to a piano or another instrument, set this from a note played on it."
+                },
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = if (match.listening) match.onStop else match.onStart) { Text(if (match.listening) "Cancel" else "Listen") }
+        }
     }
+}
+
+/** Concert pitch as shown: to a tenth of a hertz, unless it's a whole number. */
+private fun referenceText(hz: Double) = (if (hz == Math.rint(hz)) "%.0f" else "%.1f").format(hz) + " Hz"
+
+/** Setting concert pitch from another instrument: whether it's listening for a note, what the last one did, and how to start and stop. */
+class PitchMatching(val listening: Boolean, val said: String?, val onStart: () -> Unit, val onStop: () -> Unit)
+
+/** What [match] did, with concert pitch now at [referenceA]: null once that has been set some other way. */
+internal fun matchSaid(match: PitchMatch.Match, referenceA: Double): String? = when {
+    match.a4 !in MIN_REFERENCE_A..MAX_REFERENCE_A ->
+        "That makes A4 ${"%.1f".format(match.a4)} Hz, but this only goes from ${"%.0f to %.0f".format(MIN_REFERENCE_A, MAX_REFERENCE_A)}."
+    // It's set to a tenth of a hertz.
+    abs(match.a4 - referenceA) < 0.06 -> "Set from ${match.note} at ${"%.1f".format(match.hz)} Hz."
+    else -> null
+}
+
+/** [engine]'s [TunerEngine.match] for [ReferencePitch]: its answer goes to [onReferenceA]. */
+@Composable
+private fun matchFor(engine: TunerEngine, referenceA: Double, onReferenceA: (Double) -> Unit): PitchMatching {
+    var listening by remember(engine) { mutableStateOf(false) }
+    val matched by engine.matched.collectAsState()
+    val set by rememberUpdatedState(onReferenceA)
+    LaunchedEffect(matched) {
+        val m = matched ?: return@LaunchedEffect
+        if (m.a4 in MIN_REFERENCE_A..MAX_REFERENCE_A) set(m.a4)
+        listening = false
+    }
+    return PitchMatching(
+        listening, matched?.let { matchSaid(it, referenceA) },
+        onStart = { engine.match(referenceA); listening = true },
+        onStop = { engine.cancelMatch(); listening = false },
+    )
 }
 
 /**

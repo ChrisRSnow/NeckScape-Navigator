@@ -11,9 +11,10 @@ import com.crsnow.neckscape.theory.TunerInstruments
  * them at start ([NeckScapeViewModel.attachTunerSettings]) and saves each change.
  */
 class TunerSettingsRepository(private val store: SettingsStore) {
-    var referenceA: Int
-        get() = store.get(KEY_REFERENCE_A)?.toIntOrNull()?.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A) ?: 440
-        set(value) = store.put(KEY_REFERENCE_A, value.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A).toString())
+    var referenceA: Double
+        get() = store.get(KEY_REFERENCE_A)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.coerceIn(MIN_REFERENCE_A, MAX_REFERENCE_A) ?: 440.0
+        // A whole number as it always was, which an earlier version can read.
+        set(value) = store.put(KEY_REFERENCE_A, concertPitch(value).toString().removeSuffix(".0"))
 
     var thresholdDb: Int
         get() = store.get(KEY_THRESHOLD)?.toIntOrNull()?.coerceIn(MIN_TUNER_THRESHOLD_DB, MAX_TUNER_THRESHOLD_DB) ?: TUNER_THRESHOLD_DB

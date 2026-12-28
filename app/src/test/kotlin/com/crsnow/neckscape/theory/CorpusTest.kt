@@ -24,7 +24,7 @@ import kotlin.math.pow
  * -Pneckscape.corpus.lead=<s> gives every note that long of its room first, time to learn the room's
  * steady tones; -Pneckscape.corpus.roomtones=ignore sets [PitchTracker.ignoreRoomTones]; -Pneckscape.corpus.swiftf0=off
  * leaves out SwiftF0's opinion, .vetoearly=<p> and .veto=<p> set how sure it must be, .confirm=1 sets
- * [PitchTracker.confirmRelief].)
+ * [PitchTracker.confirmRelief]; .every=<n> takes every nth note only, and .notes=<text> those with it in their name.)
  *
  * Each note goes through a fresh [PitchTracker] set for its instrument, under each
  * [Condition], and every reading is compared with the measured pitch of the audio it
@@ -40,6 +40,11 @@ class CorpusTest {
         const val STROBE_WINDOW = 11
         /** How clearly a band must be drawn, all through a window, for the window to count. */
         const val STROBE_CLEAR = 0.5
+        /** A string retuned between two plucks: how far up, and how long after the second it's scored. */
+        const val RETUNE_CENTS = 20.0
+        const val REPLUCK_SECONDS = 1.5
+        /** A peg turned while its string sounds: as fast as anyone tunes. */
+        const val TURN_CENTS = 300.0
     }
 
     private val rate = 44100
@@ -51,6 +56,10 @@ class CorpusTest {
     private val vetoEarly = System.getProperty("neckscape.corpus.vetoearly")?.toDouble()
     private val veto = System.getProperty("neckscape.corpus.veto")?.toDouble()
     private val confirmRelief = System.getProperty("neckscape.corpus.confirm") == "1"
+    /** Every nth note only, or those with one of these in their name, for a quick look: the full corpus takes minutes. */
+    private val every = System.getProperty("neckscape.corpus.every")?.toInt() ?: 1
+    private val named = System.getProperty("neckscape.corpus.notes")?.split(",") ?: listOf("")
+    private fun some(notes: List<Note>) = notes.filter { n -> named.any { it in n.id } }.filterIndexed { i, _ -> i % every == 0 }
 
     data class Note(
         val id: String, val split: String, val source: String, val instrument: String, val lowestHz: Double,
@@ -78,7 +87,7 @@ class CorpusTest {
         val dir = System.getProperty("neckscape.corpus")?.let { File(it, "prepared") }
         assumeTrue("no corpus given (-Pneckscape.corpus=<dir>)", dir != null && File(dir, "manifest.tsv").exists())
         dir!!
-        val notes = load(dir)
+        val notes = some(load(dir))
         val noise = (System.getProperty("neckscape.corpus.noise")?.let(::File) ?: File(dir.parentFile, "noise-8pro.f32"))
             .takeIf { it.exists() }?.let { if (it.extension.equals("wav", ignoreCase = true)) readWav(it) else readF32(it) }
         val only = System.getProperty("neckscape.corpus.conditions")?.split(",")?.toSet()
@@ -270,6 +279,205 @@ class CorpusTest {
         fun pct(k: Int) = "%5.1f".format(100.0 * k / e.size)
         return "%5.1f %s %s %s %5.2f %5.2f".format(100.0 * e.size / windows, pct(e.count { it <= 0.5 }), pct(e.count { it <= 1 }),
             pct(e.count { it <= 3 }), e[e.size / 2], e[((e.size - 1) * 0.9).toInt()])
+    }
+
+    // ---------------------------------------------------------------- plucked again
+
+    /** One note, [hz], plucked while [old] rings, heard by the tuner: times in s from its pluck, null for never. [wrong] is any reading that was neither's. */
+    private class Replucked(
+        val note: Note, val old: Double, val hz: Double, val caught: Boolean, val shown: Double?, val settle: Double?, val wrong: List<Double>,
+    )
+
+    /** What's played after a note, by name (-Pneckscape.corpus.kinds=<name,…>, all unless given). */
+    private enum class Kind(
+        /** Semitones from the first note to the next: the first of these the corpus has. */
+        val steps: (Note) -> List<Int> = { listOf(0) },
+        /** The first note stops as the next is plucked, as on one string. */
+        val stops: Boolean = false,
+    ) {
+        /** The same string again, its peg turned [RETUNE_CENTS] up meanwhile. */
+        RETUNE(stops = true),
+        /** The next string, up or else down, over the first. */
+        NEXT({ nextString(it) }),
+        /** The next string, then the first again over both: the last is scored. */
+        BACK({ nextString(it) }),
+        /** A string a major third away over the first, as a guitar's G and B are. */
+        THIRD({ listOf(4, -4) }),
+        /** The other string of a pair an octave apart over the first, as a 12-string's low ones are. */
+        PAIR({ listOf(12, -12) }),
+        STOPPED({ nextString(it) }, stops = true),
+        /** A string and its harmonics, one after the other. */
+        OCTAVE({ listOf(12) }, stops = true),
+        DOWN({ listOf(-12) }, stops = true),
+        TWELFTH({ listOf(19) }, stops = true),
+        /** No pluck: the first note's peg turned [TURN_CENTS] up, or down, over a second. */
+        TIGHTEN, LOOSEN;
+
+        companion object {
+            fun nextString(n: Note) = (if (n.instrument in setOf("violin", "viola", "cello")) 7 else 5).let { listOf(it, -it) }
+        }
+    }
+
+    /**
+     * Scores what's played while a note still rings, as when tuning (-Pneckscape.corpus.repluck=<s,…>, how long after
+     * its pluck): see [Kind]. Whether the tracker saw the pluck start; how soon the reading was the new note's (nearer
+     * it than the old, within 50 cents) and settled (within 3 cents, for 0.3 s); and how many showed any reading that
+     * was neither note's, or the old one's again. For a peg turned, from when it stops: how soon the reading is the
+     * note's, and settled (within 8 cents), and how many showed anything not the string's own in the last 0.45 s. In
+     * the phone's condition unless -Pneckscape.corpus.conditions says otherwise. Written to results/repluck.txt, or
+     * the file in -Pneckscape.corpus.out.
+     */
+    @Test
+    fun replucks() {
+        val delays = System.getProperty("neckscape.corpus.repluck")?.split(",")?.map { it.toDouble() }
+        val dir = System.getProperty("neckscape.corpus")?.let { File(it, "prepared") }
+        assumeTrue("no re-plucks asked for (-Pneckscape.corpus.repluck=<s>)", delays != null && dir != null && File(dir, "manifest.tsv").exists())
+        val notes = load(dir!!).filter { !it.ambiguous }
+        val at = notes.groupBy { Triple(it.group, it.split, it.labelMidi) }
+        val noise = (System.getProperty("neckscape.corpus.noise")?.let(::File) ?: File(dir.parentFile, "noise-8pro.f32"))
+            .takeIf { it.exists() }?.let { if (it.extension.equals("wav", ignoreCase = true)) readWav(it) else readF32(it) }
+        val only = System.getProperty("neckscape.corpus.conditions")?.split(",")?.toSet() ?: setOf("phone")
+        val kinds = System.getProperty("neckscape.corpus.kinds")?.split(",")?.map { Kind.valueOf(it.uppercase()) } ?: Kind.entries
+        val report = StringBuilder()
+        val pool = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors())
+        try {
+            for (c in conditions.filter { it.name in only && !(it.noise && noise == null) }) for (kind in kinds) for (delay in delays!!) {
+                val results = pool.invokeAll(some(notes).map { n ->
+                    java.util.concurrent.Callable {
+                        val next = kind.steps(n).firstNotNullOfOrNull { step ->
+                            if (step == 0) n else at[Triple(n.group, n.split, n.labelMidi + step)]?.let { it[Math.floorMod(n.id.hashCode(), it.size)] }
+                        }
+                        next?.let { if (kind == Kind.TIGHTEN || kind == Kind.LOOSEN) turned(dir, n, kind, delay, c, noise) else repluck(dir, n, it, kind, delay, c, noise) }
+                    }
+                }).mapNotNull { it.get() }
+                report.append("== ${c.name}, ${kind.name.lowercase()} after $delay s: ${results.size} notes\n")
+                report.append("%-22s %5s %7s   %5s %5s   %5s %5s %6s   %6s\n".format("", "notes", "caught%", "shown", "p90", "settl", "p90", "never%", "wrong%"))
+                for ((g, rs) in results.groupBy { it.note.group }.toSortedMap()) report.append(replucked(g, rs))
+                for (split in listOf("dev", "check")) report.append(replucked("all ($split)", results.filter { it.note.split == split }))
+                report.append(repluckedWrong(results)).append('\n')
+            }
+        } finally {
+            pool.shutdown()
+        }
+        val out = System.getProperty("neckscape.corpus.out")?.let(::File) ?: File(dir.parentFile, "results/repluck.txt")
+        out.absoluteFile.parentFile.mkdirs()
+        out.writeText(report.toString())
+        println(report)
+    }
+
+    private fun replucked(name: String, rs: List<Replucked>): String {
+        fun q(v: List<Double>, p: Double) = if (v.isEmpty()) "    -" else "%5.2f".format(v.sorted()[((v.size - 1) * p).toInt()])
+        fun pct(k: Int) = if (rs.isEmpty()) "-" else "%.1f".format(100.0 * k / rs.size)
+        val shown = rs.mapNotNull { it.shown }
+        val settled = rs.mapNotNull { it.settle }
+        return "%-22s %5d %7s   %s %s   %s %s %6s   %6s\n".format(name, rs.size, pct(rs.count { it.caught }), q(shown, 0.5), q(shown, 0.9),
+            q(settled, 0.5), q(settled, 0.9), pct(rs.count { it.settle == null }), pct(rs.count { it.wrong.isNotEmpty() }))
+    }
+
+    /** The notes with wrong readings, each with a few of them. */
+    private fun repluckedWrong(rs: List<Replucked>) = rs.filter { it.wrong.isNotEmpty() }.sortedBy { it.note.id }.joinToString("") { r ->
+        val heard = r.wrong.map { "%.1f".format(it) }.distinct().take(4)
+        "  %-48s %7.2f, then %7.2f Hz  %2d wrong, e.g. %s\n".format(r.note.id, r.old, r.hz, r.wrong.size, heard.joinToString(" "))
+    }
+
+    /** A note in a mix, its pluck at sample [at], [gain] times as loud and [ratio] times as high, stopped at [until]. */
+    private class Pluck(val note: Note, val clip: FloatArray, val at: Int, val gain: Double = 1.0, val ratio: Double = 1.0, val until: Int = Int.MAX_VALUE)
+
+    /** The [plucks] together. Each after the first fades in, and one that's stopped out, over 5 ms: a cut would click, which a pluck needn't. */
+    private fun mix(plucks: List<Pluck>, length: Int): FloatArray {
+        val fade = rate / 200
+        return FloatArray(length) { i ->
+            var v = 0.0
+            for (p in plucks) {
+                val from = p.note.onset * rate + (i - p.at) * p.ratio
+                val k = from.toInt()
+                if (from < 0 || k + 1 >= p.clip.size) continue
+                val rising = if (p === plucks.first()) 1.0 else ((i - p.at).toDouble() / fade + 1).coerceIn(0.0, 1.0)
+                val falling = ((p.until - i).toDouble() / fade).coerceIn(0.0, 1.0)
+                v += (p.clip[k] + (p.clip[k + 1] - p.clip[k]) * (from - k)) * p.gain * rising * falling
+            }
+            v.toFloat()
+        }
+    }
+
+    /** [second] played [delay] s after [first], as loud, in the way of [kind]; null if [first]'s clip ends before then. */
+    private fun repluck(dir: File, first: Note, second: Note, kind: Kind, delay: Double, c: Condition, noise: FloatArray?): Replucked? {
+        val one = readF32(File(dir, "notes/${first.id}.f32"))
+        val from = (first.onset * rate).toInt()
+        val step = (delay * rate).toInt()
+        if (from + (if (kind == Kind.BACK) 2 else 1) * step + rate / 10 > one.size) return null
+        val two = readF32(File(dir, "notes/${second.id}.f32"))
+        val gain = if (first === second) 1.0 else 10.0.pow((loudestDbfs(one, from) - loudestDbfs(two, (second.onset * rate).toInt())) / 20)
+        val ratio = if (kind == Kind.RETUNE) 2.0.pow(RETUNE_CENTS / 1200) else 1.0
+        val plucks = mutableListOf(
+            Pluck(first, one, from, until = if (kind.stops) from + step else Int.MAX_VALUE),
+            Pluck(second, two, from + step, gain, ratio),
+        )
+        if (kind == Kind.BACK) plucks += Pluck(first, one, from + 2 * step)
+        val last = plucks.last()
+        val (heard, before) = signal(first, c, noise, mix(plucks, last.at + (REPLUCK_SECONDS * rate).toInt()))
+        val pluck = last.at.toDouble() / rate
+        val tracker = trackerFor(first)
+        val readings = ArrayList<Reading>()
+        var caught = false
+        tracker.onFrame = { f -> if (f.onset && (f.sample - before).toDouble() / rate in pluck..pluck + 0.25) caught = true }
+        for (i in hop..heard.size step hop) {
+            tracker.feed(heard.copyOfRange(i - hop, i))
+            readings += Reading((i - before).toDouble() / rate, tracker.hz, tracker.sure)
+        }
+        // The new note's error by the pitch measured in its own clip, at the same time after its pluck.
+        val new = last.note
+        val frame = PitchDetector.frameFor(first.lowestHz).toDouble() / rate + 2.0 * hop / rate
+        val errors = readings.filter { it.t >= pluck }.mapNotNull { r ->
+            val t = new.onset + (r.t - pluck) * ratio
+            reference(new, t - frame * ratio, t)?.let { ref -> r to r.hz?.let { hz -> bandError(new, hz / ratio, ref) } }
+        }
+        val oldHz = plucks[plucks.size - 2].note.refHz
+        val newHz = new.refHz * ratio
+        val shown = errors.firstOrNull { (r, e) -> e != null && abs(e) <= 50 && abs(cents(r.hz!!, newHz)) < abs(cents(r.hz, oldHz)) }?.first?.t
+        val settle = errors.indices.firstOrNull { k ->
+            val t = errors[k].first.t
+            errors.drop(k).takeWhile { it.first.t <= t + 0.3 }.all { e -> e.second?.let { abs(it) <= 3 } == true }
+        }?.let { errors[it].first.t - pluck }
+        val wrong = errors.filter { (r, e) ->
+            e != null && abs(e) > 50 && (shown != null && r.t > shown || abs(cents(r.hz!!, oldHz)) > 50)
+        }.map { it.first.hz!! }
+        return Replucked(first, oldHz, newHz, caught, shown?.let { it - pluck }, settle, wrong)
+    }
+
+    /** [n] with its peg turned over a second, from [delay] s after its pluck; null if its clip ends before it's done. */
+    private fun turned(dir: File, n: Note, kind: Kind, delay: Double, c: Condition, noise: FloatArray?): Replucked? {
+        val clip = readF32(File(dir, "notes/${n.id}.f32"))
+        val turn = if (kind == Kind.TIGHTEN) TURN_CENTS else -TURN_CENTS
+        val from = ((n.onset + delay) * rate).toInt()
+        val length = from + (REPLUCK_SECONDS * rate).toInt()
+        /** How far it has been turned at sample [i], in cents. */
+        fun at(i: Int) = turn * ((i - from).toDouble() / rate).coerceIn(0.0, 1.0)
+        if (length * 2.0.pow(maxOf(turn, 0.0) / 1200) > clip.size) return null
+        var p = 0.0
+        val x = FloatArray(length) { i ->
+            val k = p.toInt()
+            (clip[k] + (clip[k + 1] - clip[k]) * (p - k).toFloat()).also { p += 2.0.pow(at(i) / 1200) }
+        }
+        val (heard, before) = signal(n, c, noise, x)
+        val tracker = trackerFor(n)
+        val wrong = ArrayList<Double>()
+        var shown: Double? = null
+        var settle: Double? = null
+        for (i in hop..heard.size step hop) {
+            tracker.feed(heard.copyOfRange(i - hop, i))
+            val hz = tracker.hz ?: continue
+            if (i - before < from) continue
+            val off = cents(hz, n.refHz)
+            val now = at(i - before)
+            val then = at(i - before - (0.45 * rate).toInt())
+            if (off < minOf(now, then) - 50 || off > maxOf(now, then) + 50) wrong += hz
+            val done = (i - before - from).toDouble() / rate - 1
+            if (done <= 0) continue
+            if (shown == null && abs(off - turn) <= 50) shown = done
+            if (settle == null && abs(off - turn) <= 8 && tracker.sure) settle = done
+        }
+        return Replucked(n, n.refHz, n.refHz * 2.0.pow(turn / 1200), false, shown, settle, wrong)
     }
 
     // ---------------------------------------------------------------- running

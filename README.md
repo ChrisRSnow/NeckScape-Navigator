@@ -42,8 +42,10 @@ apps built from the same code.
   lock it and hear its note), a needle shows the cents, and each string is ticked
   once it holds in tune. On Android the screen stays on while it's open, and the
   tuner shows over the lock screen. It also tunes violin, cello and double bass, and the
-  concert pitch can move from A = 440 Hz (415–466, with 432, 442 and 443 a tap
-  away; in Settings too), which retunes playback to match. Pitch detection
+  concert pitch can move from A = 440 Hz (415–466 in tenths of a hertz, with 415, 432,
+  442 and 443 a tap away; in Settings too), which retunes playback to match. *Listen*,
+  in the tuner, sets it from any note played on another instrument, such as a piano
+  (`theory/PitchMatch.kt`). Pitch detection
   matches the harmonic series in a Hann-windowed FFT (a longer frame for the
   low instruments), places each partial by its phase change between two frames,
   and fits a stiff string's f0 and inharmonicity to up to 40 partials, so a weak
@@ -67,7 +69,14 @@ apps built from the same code.
   opens waits for a pluck). On the low instruments a shorter frame follows a
   note once the long one has found it, so a string being turned reads as quickly
   as a guitar's. Outlier rejection and a median keep the needle steady, a new
-  pluck takes over at once, and the reading is dimmed until it settles. A second
+  pluck takes over as soon as two readings agree, and the reading is dimmed until it
+  settles. A string still ringing doesn't get in the next one's way: two a fourth or a
+  fifth apart share a harmonic series (a guitar's open B and E together can read as
+  its low E), so what was sounding before each new note is kept, and left out unless
+  that string is plucked again (`theory/RingingStrings.kt`). And as a note dies away its
+  odd harmonics often go first, leaving what looks like the note an octave up: one read
+  steadily is kept until a pluck, a louder sound or a stopped string says another was
+  played (`theory/HeldNote.kt`). A second
   opinion comes from [SwiftF0](https://github.com/lars76/swift-f0), a small
   pitch network ported to plain Kotlin (`theory/SwiftF0.kt`, weights in
   `app/src/main/resources`, written by `tools/swiftf0_export.py`): too coarse to
@@ -206,6 +215,13 @@ first (time to learn the room's steady tones), and
 `-Pneckscape.corpus.strobe=<cents>` scores the strobe instead (`results/strobe.txt`):
 over half-second windows, the pitch the note band's drift says against the pitch
 measured there, beside the 1st partial's band and the needle.
+`-Pneckscape.corpus.repluck=<s>` scores what's played while a note still rings
+(`results/repluck.txt`), that long after its pluck: the next string, the first one
+again over it, an octave up or down on the same string, an octave pair, a retuned
+string, a peg being turned and more (`-Pneckscape.corpus.kinds=<name,…>` picks among
+them), with a list of the notes that read wrong.
+`-Pneckscape.corpus.every=<n>` takes every nth note only, and `.notes=<text,…>`
+those with any of these in their name, for a quick look.
 
 ### Testing on a phone
 

@@ -1,6 +1,7 @@
 package com.crsnow.neckscape.ui
 
 import com.crsnow.neckscape.theory.MicResponse
+import com.crsnow.neckscape.theory.PitchMatch
 import com.crsnow.neckscape.theory.PitchTracker
 import com.crsnow.neckscape.theory.Strobe
 import com.crsnow.neckscape.theory.StrobeView
@@ -71,6 +72,11 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
     /** The room's steady tones the tracker has measured, to the hertz. */
     val roomTones: StateFlow<List<Int>> = _roomTones.asStateFlow()
 
+    private val matching = AtomicReference<PitchMatch?>(null)
+    private val _matched = MutableStateFlow<PitchMatch.Match?>(null)
+    /** What [match] heard, once it has: the concert pitch another instrument is at. */
+    val matched: StateFlow<PitchMatch.Match?> = _matched.asStateFlow()
+
     private val listening = AtomicReference<PitchTracker?>(null)
     private val shown = AtomicReference<StrobeView?>(null)
 
@@ -119,9 +125,13 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
         _error.value = null
         shown.set(null)
         val input = input ?: return
-        if (log != null) {
-            log.started(TUNER_SAMPLE_RATE, lowestHz, instrument)
-            tracker.onFrame = log::frame
+        log?.started(TUNER_SAMPLE_RATE, lowestHz, instrument)
+        tracker.onFrame = { frame ->
+            log?.frame(frame)
+            matching.get()?.let { m ->
+                val match = m.add(frame.hz, frame.sure)
+                if (match != null && matching.compareAndSet(m, null)) _matched.value = match
+            }
         }
         val strobe = Strobe(TUNER_SAMPLE_RATE).apply { noise = tracker::noiseDb }
         var loudestNow = Double.NaN
@@ -151,6 +161,20 @@ class TunerEngine(private val input: AudioInput?, private val log: TunerLog? = n
                 sinceShown = 0
             }
         }) { _error.value = it }
+    }
+
+    /**
+     * Works out concert pitch from the next note held about a second on another instrument (see [PitchMatch]),
+     * its notes named with A4 at [referenceA]: the answer comes in [matched]. [cancelMatch] gives up.
+     */
+    fun match(referenceA: Double) {
+        _matched.value = null
+        matching.set(PitchMatch(referenceA))
+    }
+
+    fun cancelMatch() {
+        matching.set(null)
+        _matched.value = null
     }
 
     /** Stops listening and clears what was heard. */

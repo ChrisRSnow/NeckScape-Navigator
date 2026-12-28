@@ -24,7 +24,7 @@ import com.crsnow.neckscape.theory.VoicingFinder
 import java.util.Base64
 
 const val APP_NAME = "NeckScape-Navigator"
-const val APP_VERSION = "1.14.0"
+const val APP_VERSION = "1.15.0"
 
 /**
  * The app side of every AI tool (docs/ai-integration-spec.md). The bridge,
@@ -105,7 +105,7 @@ class AiTools(private val vm: NeckScapeViewModel, private val platform: String) 
             "tempo_bpm" to song?.tempoBpm,
             "tuning" to mapOf("name" to s.baseTuning.name, "strings" to s.baseTuning.midi.map { Tuning.midiName(it) }),
             "capo" to s.capo,
-            "reference_pitch_hz" to s.referenceA,
+            "reference_pitch_hz" to s.referenceA.let { if (it % 1 == 0.0) it.toInt() else it },
             "current_bar" to if (song != null) s.songBar + 1 else null,
             "bar_count" to when (song) {
                 is Progression -> song.flatBars.size

@@ -53,7 +53,8 @@ class MicResponse private constructor(
         /**
          * Reads a calibration file, as REW, miniDSP (UMIK-1/2), Dayton (iMM-6, EMM-6) and most measurement
          * software write it. Each line is a frequency in Hz then a deviation in dB, separated by spaces, tabs,
-         * a comma or a semicolon, and may be followed by a phase, which is ignored. Header lines (a quoted
+         * a comma or a semicolon, and may be followed by a phase, which is ignored. A comma can be the decimal
+         * point instead, where something else parts the numbers: "20,5; -3,2". Header lines (a quoted
          * "Sens Factor" line, "*" or "#" comments, column names) are skipped. Returns null, with nothing
          * changed, unless at least two points between 1 Hz and 100 kHz were read.
          */
@@ -62,7 +63,7 @@ class MicResponse private constructor(
             for (raw in text.lineSequence()) {
                 val line = raw.trim()
                 if (line.isEmpty() || line[0] == '"' || line[0] == '*' || line[0] == '#' || line[0] == ';') continue
-                val fields = line.split(Regex("[\\s,;]+")).filter { it.isNotEmpty() }
+                val fields = fields(line)
                 if (fields.size < 2) continue
                 val f = fields[0].toDoubleOrNull() ?: continue
                 val d = fields[1].toDoubleOrNull() ?: continue
@@ -77,6 +78,16 @@ class MicResponse private constructor(
             return MicResponse(DoubleArray(kept.size) { kept[it].first }, DoubleArray(kept.size) { kept[it].second })
         }
 
+        private val BLANK = Regex("[\\s;]+")
+        private val BLANK_OR_COMMA = Regex("[\\s,;]+")
+        private val DECIMAL_COMMA = Regex("[-+]?\\d+(,\\d+)?")
+
+        /** What's on a [line], a decimal comma made a point. */
+        private fun fields(line: String): List<String> {
+            val parts = line.split(BLANK).filter { it.isNotEmpty() }
+            if (parts.size >= 2 && parts.take(2).all { DECIMAL_COMMA.matches(it) }) return parts.map { it.replace(',', '.') }
+            return line.split(BLANK_OR_COMMA).filter { it.isNotEmpty() }
+        }
     }
 
     /** The correction in dB for each FFT bin of a [frame] at [sampleRate], bins 0..frame/2. */

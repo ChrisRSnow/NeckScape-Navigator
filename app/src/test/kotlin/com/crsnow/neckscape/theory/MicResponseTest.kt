@@ -43,6 +43,15 @@ class MicResponseTest {
         assertEquals(r.toText(), MicResponse.parse(r.toText())!!.toText())
     }
 
+    @Test fun `a comma is the decimal point where something else parts the numbers`() {
+        for (text in listOf("Freq(Hz);SPL(dB)\n20,5;-3,2;0,1\n1000;0,0\n20000,0;-2,5", "20,5\t-3,2\n1000,0\t0\n20000 -2,5 12,5")) {
+            val r = MicResponse.parse(text)!!
+            assertEquals(3, r.points)
+            assertEquals(3.2, r.correctionDb(20.5), 1e-9)
+            assertEquals(2.5, r.correctionDb(20_000.0), 1e-9)
+        }
+    }
+
     @Test fun `a correction is held to its limit and a file without points is refused`() {
         val r = MicResponse.parse("20 -60\n1000 0")!!
         assertEquals(MicResponse.MAX_DB, r.correctionDb(20.0), 1e-9)

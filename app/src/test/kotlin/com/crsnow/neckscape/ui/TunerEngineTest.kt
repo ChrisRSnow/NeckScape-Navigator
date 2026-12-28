@@ -1,5 +1,6 @@
 package com.crsnow.neckscape.ui
 
+import com.crsnow.neckscape.theory.PitchMatch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -10,6 +11,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -80,6 +82,36 @@ class TunerEngineTest {
         assertNull(engine.strobe)
     }
 
+    @Test fun `concert pitch is taken from a note on another instrument`() {
+        // The E above middle C on a piano whose A is at 438.6 Hz.
+        val engine = TunerEngine(FakeInput(438.6 * 2.0.pow(-5 / 12.0), seconds = 2.5))
+        engine.match(440.0)
+        engine.start(82.4, "Guitar")
+        val match = engine.matched.value
+        assertNotNull(match)
+        assertEquals("E4", match!!.note)
+        assertEquals(438.6, match.a4, 0.05)
+        engine.stop()
+        // Given up, it says nothing; and the last answer goes.
+        engine.match(440.0)
+        assertNull(engine.matched.value)
+        engine.cancelMatch()
+        engine.start(82.4, "Guitar")
+        assertNull(engine.matched.value)
+        engine.stop()
+    }
+
+    @Test fun `what a note did to concert pitch is said only while it stands`() {
+        fun hz(hz: Double) = "%.1f Hz".format(hz)
+        val heard = PitchMatch.Match(69, 441.32, 441.32)
+        assertEquals("Set from A4 at ${hz(441.3)}.", matchSaid(heard, 441.3))
+        // Set by hand since.
+        assertNull(matchSaid(heard, 440.0))
+        assertNull(matchSaid(heard, 441.4))
+        // An A lower than it goes, heard with it already at its lowest.
+        assertEquals("That makes A4 ${hz(412.0)}, but this only goes from 415 to 466.", matchSaid(PitchMatch.Match(69, 412.0, 412.0), 415.0))
+    }
+
     @Test fun `without a microphone the engine starts quietly`() {
         val engine = TunerEngine(null)
         assertFalse(engine.canListen)
@@ -91,13 +123,29 @@ class TunerEngineTest {
     @Test fun `settings keep their defaults and ranges`() {
         val store = MapStore()
         val repo = TunerSettingsRepository(store)
-        assertEquals(440, repo.referenceA)
+        assertEquals(440.0, repo.referenceA, 0.0)
         assertEquals(TUNER_THRESHOLD_DB, repo.thresholdDb)
         assertEquals(TUNER_IGNORE_ROOM_TONES, repo.ignoreRoomTones)
-        repo.referenceA = 1000
-        assertEquals(MAX_REFERENCE_A, repo.referenceA)
+        repo.referenceA = 1000.0
+        assertEquals(MAX_REFERENCE_A, repo.referenceA, 0.0)
         store.map["tuner.thresholdDb"] = "not a number"
         assertEquals(TUNER_THRESHOLD_DB, repo.thresholdDb)
+        for (bad in listOf("not a number", "NaN")) {
+            store.map["tuner.referenceA"] = bad
+            assertEquals(440.0, repo.referenceA, 0.0)
+        }
+    }
+
+    @Test fun `concert pitch is kept to a tenth of a hertz, a whole number as earlier versions wrote it`() {
+        val store = MapStore()
+        val repo = TunerSettingsRepository(store)
+        repo.referenceA = 438.5999999
+        assertEquals("438.6", store.map["tuner.referenceA"])
+        assertEquals(438.6, repo.referenceA, 0.0)
+        repo.referenceA = 442.0
+        assertEquals("442", store.map["tuner.referenceA"])
+        store.map["tuner.referenceA"] = "415"
+        assertEquals(415.0, repo.referenceA, 0.0)
     }
 
     @Test fun `tuning offsets are kept per instrument type`() {
@@ -115,13 +163,13 @@ class TunerEngineTest {
         val store = MapStore()
         NeckScapeViewModel().apply {
             attachTunerSettings(TunerSettingsRepository(store))
-            setReferenceA(442)
+            setReferenceA(441.7)
             setTunerThresholdDb(24)
             setTunerIgnoreRoomTones(false)
             setTunerSweeten("Bass", listOf(-1.0))
         }
         val again = NeckScapeViewModel().apply { attachTunerSettings(TunerSettingsRepository(store)) }.state.value
-        assertEquals(442, again.referenceA)
+        assertEquals(441.7, again.referenceA, 0.0)
         assertEquals(24, again.tunerThresholdDb)
         assertFalse(again.tunerIgnoreRoomTones)
         assertEquals(mapOf("Bass" to listOf(-1.0)), again.tunerSweeten)

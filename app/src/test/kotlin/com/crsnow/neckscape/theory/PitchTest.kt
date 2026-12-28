@@ -151,6 +151,24 @@ class PitchTest {
         for (k in 0 until 64) assertEquals(x[k], re[k], 1e-12)
     }
 
+    @Test fun `two real signals' FFTs from one match each on its own`() {
+        val random = Random(4)
+        val a = DoubleArray(256) { random.nextDouble() - 0.5 }
+        val b = DoubleArray(256) { 1e-3 * (random.nextDouble() - 0.5) }
+        val (ar, ai) = a.copyOf() to DoubleArray(256)
+        val (br, bi) = b.copyOf() to DoubleArray(256)
+        fftOfTwo(ar, ai, br, bi)
+        for ((x, re, im) in listOf(Triple(a, ar, ai), Triple(b, br, bi))) {
+            val r = x.copyOf()
+            val i = DoubleArray(256)
+            fft(r, i)
+            for (k in 0..128) {
+                assertEquals(r[k], re[k], 1e-13)
+                assertEquals(i[k], im[k], 1e-13)
+            }
+        }
+    }
+
     @Test fun `the tracker holds steady through noise, follows a new note and goes blank in silence`() {
         val tracker = PitchTracker(rate)
         tracker.feed(room())
