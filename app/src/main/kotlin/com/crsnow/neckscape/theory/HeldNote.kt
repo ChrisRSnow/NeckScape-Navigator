@@ -42,9 +42,9 @@ internal class HeldNote(private val frame: Int, private val sampleRate: Int) {
     /**
      * The pitch to go by for the frame at sample [now], which reads [found] from its [heard] peaks, loudest first, with
      * [shown] the note until then (null for none). [overFloor] is how far the frame's spectrum at a frequency stands
-     * over the noise there, in dB.
+     * over the noise there, in dB. [another] is whether it's known to be another note than the last, whatever it reads.
      */
-    fun read(found: Pitch?, shown: Double?, heard: List<Peak>, now: Long, overFloor: (Double) -> Double): Pitch? {
+    fun read(found: Pitch?, shown: Double?, heard: List<Peak>, now: Long, another: Boolean = false, overFloor: (Double) -> Double): Pitch? {
         // The display clears as a note gets faint, which may ring on.
         val note = shown ?: hz?.takeIf { readings >= STEADY_READINGS && now - at <= RingingStrings.RING_SECONDS * sampleRate }
         if (note == null || hz.let { it == null || !same(it, note) }) plucked()
@@ -61,7 +61,7 @@ internal class HeldNote(private val frame: Int, private val sampleRate: Int) {
         }
         val times = SLIPS.firstOrNull { same(found.hz, it * note) }
         if (times == null || readings < STEADY_READINGS) return found
-        if (louder(found.hz, heard) || stopped(times)) {
+        if (another || louder(found.hz, heard) || stopped(times)) {
             // Another note, and the display takes a few readings to say so.
             readings = 0
             return found

@@ -304,7 +304,13 @@ class CorpusTest {
         /** A string a major third away over the first, as a guitar's G and B are. */
         THIRD({ listOf(4, -4) }),
         /** The other string of a pair an octave apart over the first, as a 12-string's low ones are. */
-        PAIR({ listOf(12, -12) }),
+        PAIR({ listOf(12) }),
+        /** The same two, the low one over the high. */
+        UNDER({ listOf(-12) }),
+        /** A string a twelfth up over the first, as a guitar's B over its low E. */
+        OVER({ listOf(19) }),
+        /** The same string again at the same pitch, by another pluck where the corpus has one. */
+        AGAIN(stops = true),
         STOPPED({ nextString(it) }, stops = true),
         /** A string and its harmonics, one after the other. */
         OCTAVE({ listOf(12) }, stops = true),
@@ -345,7 +351,7 @@ class CorpusTest {
                 val results = pool.invokeAll(some(notes).map { n ->
                     java.util.concurrent.Callable {
                         val next = kind.steps(n).firstNotNullOfOrNull { step ->
-                            if (step == 0) n else at[Triple(n.group, n.split, n.labelMidi + step)]?.let { it[Math.floorMod(n.id.hashCode(), it.size)] }
+                            if (step == 0 && kind != Kind.AGAIN) n else at[Triple(n.group, n.split, n.labelMidi + step)]?.let { it[Math.floorMod(n.id.hashCode(), it.size)] }
                         }
                         next?.let { if (kind == Kind.TIGHTEN || kind == Kind.LOOSEN) turned(dir, n, kind, delay, c, noise) else repluck(dir, n, it, kind, delay, c, noise) }
                     }

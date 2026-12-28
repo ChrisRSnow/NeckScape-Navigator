@@ -73,7 +73,9 @@ apps built from the same code.
   settles. A string still ringing doesn't get in the next one's way: two a fourth or a
   fifth apart share a harmonic series (a guitar's open B and E together can read as
   its low E), so what was sounding before each new note is kept, and left out unless
-  that string is plucked again (`theory/RingingStrings.kt`). And as a note dies away its
+  that string is plucked again (`theory/RingingStrings.kt`). A string plucked an octave
+  or a twelfth over one still ringing shares all its harmonics with it: it's told apart
+  as only those get louder, where the ringing string's others fade. And as a note dies away its
   odd harmonics often go first, leaving what looks like the note an octave up: one read
   steadily is kept until a pluck, a louder sound or a stopped string says another was
   played (`theory/HeldNote.kt`). A second
@@ -217,8 +219,8 @@ over half-second windows, the pitch the note band's drift says against the pitch
 measured there, beside the 1st partial's band and the needle.
 `-Pneckscape.corpus.repluck=<s>` scores what's played while a note still rings
 (`results/repluck.txt`), that long after its pluck: the next string, the first one
-again over it, an octave up or down on the same string, an octave pair, a retuned
-string, a peg being turned and more (`-Pneckscape.corpus.kinds=<name,…>` picks among
+again over it, an octave up or down on the same string, an octave or a twelfth over it,
+an octave under it, the same string again, a retuned string, a peg being turned and more (`-Pneckscape.corpus.kinds=<name,…>` picks among
 them), with a list of the notes that read wrong.
 `-Pneckscape.corpus.every=<n>` takes every nth note only, and `.notes=<text,…>`
 those with any of these in their name, for a quick look.

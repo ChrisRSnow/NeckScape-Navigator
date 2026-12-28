@@ -936,6 +936,8 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
         val agrees = opinion != null && opinion.voiced && abs(cents(opinion.hz, found.hz)) <= OUTLIER_CENTS
         if (detector.relieved && confirmRelief && judged && !agrees) return null
         if (opinion == null || !judged) return found
+        // It may well hear the string still ringing under the new one.
+        if (ringing.under.let { it != null && abs(cents(opinion.hz, it)) <= OUTLIER_CENTS }) return found
         val early = sinceOnset in 0 until detector.frame / HOP + 2
         val sure = if (early) vetoEarlyConfidence else vetoConfidence
         return if (opinion.confidence >= sure && abs(cents(opinion.hz, found.hz)) > OUTLIER_CENTS && !held.misheard(opinion.hz, found.hz)) null else found
@@ -1000,7 +1002,7 @@ class PitchTracker(private val sampleRate: Int, lowestHz: Double = E2_HZ, second
                 ?.takeIf { abs(cents(it.hz, current)) <= OUTLIER_CENTS } ?: long
         }
         if (detector.onset) onsetAt = now
-        val pitch = secondSay(if (detector.onset) null else held.read(found, hz, detector.heardPeaks, now, detector::overFloor))
+        val pitch = secondSay(if (detector.onset) null else held.read(found, hz, detector.heardPeaks, now, another = ringing.under != null, detector::overFloor))
         heard = pitch
         sure = false
         if (detector.onset) plucked = true

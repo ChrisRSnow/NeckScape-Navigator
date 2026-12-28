@@ -39,6 +39,10 @@ internal class RingingStrings(private val frame: Int, private val sampleRate: In
     private var lastAt = 0L
     private var starting = false
 
+    /** The old note's pitch, if the latest reading is of one plucked over it that shares all its harmonics; null if not. */
+    var under: Double? = null
+        private set
+
     /** A pluck is only just starting in the frame, at sample [now], with [shown] the note until then. */
     fun plucked(shown: Double?, now: Long) {
         if (starting) return
@@ -60,12 +64,15 @@ internal class RingingStrings(private val frame: Int, private val sampleRate: In
      * - The old note only if it's louder than it was (a string left to ring only gets quieter, so it has been plucked
      *   again) or all that's left once the display has cleared. Otherwise what's heard without its peaks.
      * - A pitch that known notes are harmonics of only if it's a note of its own: see [ofItsOwn].
+     * - An octave or a twelfth over the old note, if it was plucked over it and only what the two share got louder: see
+     *   [Choice.over].
      * - A whole number of times the old note, as it is. The old note's peaks take in all of its, so it would be lost
      *   without them, and it only reads so once the old one has stopped.
      * - Anything else, as it reads without the old note's peaks, if it still reads at all.
      */
     fun choose(all: Pitch?, shown: Double?, peaks: List<Peak>, now: Long, without: (List<Peak>) -> Pitch?): Pitch? {
         starting = false
+        under = null
         val note = shown ?: lastShown(now)
         changing?.let {
             if (note != null && !same(note, it.hz)) {
@@ -93,6 +100,11 @@ internal class RingingStrings(private val frame: Int, private val sampleRate: In
         val without: (List<Peak>) -> Pitch?,
     ) {
         fun pick(now: Long): Pitch? {
+            if (old != null && old.pluckedOver && same(all.hz, old.hz)) over(old)?.let {
+                under = old.hz
+                changing = null
+                return it
+            }
             if (same(all.hz, note)) {
                 changing = null
                 return newUnderOld() ?: all
@@ -109,6 +121,35 @@ internal class RingingStrings(private val frame: Int, private val sampleRate: In
             }
             val from = changing ?: return all.takeUnless { onlyShared(it) }
             return leavingOut(from)
+        }
+
+        /**
+         * The note a whole number of times [s] that was plucked over it and sounds with it, or null for none. All its
+         * harmonics are [s]'s too, so the two read as [s]. But a string left to ring only gets quieter: over it, the
+         * harmonics the two share get louder while the others don't, where [s] plucked again raises them all.
+         */
+        private fun over(s: Sounding): Pitch? {
+            fun at(l: List<Peak>, h: Int): Double? {
+                val f = h * s.hz
+                return l.filter { abs(it.hz - f) <= maxOf(1.5 * binHz, 0.01 * f) }.maxOfOrNull { it.db }
+            }
+            // With no peaks from before the pluck there's nothing to compare with.
+            val floor = minOf(s.peaks.minOfOrNull { it.db } ?: return null, peaks.minOfOrNull { it.db } ?: return null)
+            val rise = (1..HARMONICS).mapNotNull { h ->
+                val then = at(s.peaks, h)
+                val now = at(peaks, h)
+                if (then == null && now == null) null else h to (now ?: floor) - (then ?: floor)
+            }
+            fun risen(of: List<Pair<Int, Double>>) = of.count { it.second > LOUDER_DB }.toDouble() / of.size
+            val n = HeldNote.SLIPS.mapNotNull { n ->
+                val (shared, own) = rise.partition { it.first % n == 0 }
+                if (shared.size < 2 || own.size < 2) return@mapNotNull null
+                val more = risen(shared) - risen(own)
+                val kept = same(note, n * s.hz)
+                if (more >= (if (kept) OVER_KEPT else OVER_RISEN) && (kept || risen(own) <= UNDER_RISEN)) n to more else null
+            }.maxByOrNull { it.second }?.first ?: return null
+            val rest = without(peaks.filter { (it.hz / s.hz).roundToInt() % n != 0 })
+            return rest?.takeIf { same(it.hz, n * s.hz) } ?: Pitch(all.hz * n, all.inharmonicity * n * n, all.partials / n)
         }
 
         /** A clear new note, heard since a pluck under the old one still shown; null for none. */
@@ -162,8 +203,11 @@ internal class RingingStrings(private val frame: Int, private val sampleRate: In
         /** Whether [s]'s peaks are louder now, together, than when they were kept. */
         private fun louder(s: Sounding): Boolean {
             fun power(db: Double) = 10.0.pow(db / 10)
-            val now = s.peaks.sumOf { p -> peaks.firstOrNull { abs(it.hz - p.hz) <= PitchDetector.ROOM_TONE_BINS * binHz }?.let { power(it.db) } ?: 0.0 }
-            return now > s.peaks.sumOf { power(it.db) } * power(LOUDER_DB)
+            // What a note a whole number of times it has too says nothing of it.
+            val n = (note / s.hz).roundToInt().takeIf { harmonic(note, s.hz) }
+            val then = s.peaks.filter { n == null || (it.hz / s.hz).roundToInt() % n != 0 }
+            val now = then.sumOf { p -> peaks.firstOrNull { abs(it.hz - p.hz) <= PitchDetector.ROOM_TONE_BINS * binHz }?.let { power(it.db) } ?: 0.0 }
+            return now > then.sumOf { power(it.db) } * power(LOUDER_DB)
         }
     }
 
@@ -183,6 +227,14 @@ internal class RingingStrings(private val frame: Int, private val sampleRate: In
         const val LOUDER_DB = 2.0
         /** A pitch's harmonics are looked at up to this one, for [Choice.ofItsOwn], and how far under the loudest peak they count. */
         const val HARMONICS = 13
+        /**
+         * For [Choice.over]: of the harmonics an octave (or a twelfth) over a ringing note shares with it, how many more must
+         * be louder than of its others, as shares of each, and of its others at most. On the corpus that found over two
+         * in three such notes, and next to none in a string plucked again. Once shown it needs only some of them louder.
+         */
+        const val OVER_RISEN = 0.6
+        const val UNDER_RISEN = 0.3
+        const val OVER_KEPT = 0.1
         const val HARMONIC_DB = 35.0
         const val FUNDAMENTAL_DB = 10.0
     }

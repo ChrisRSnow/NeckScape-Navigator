@@ -85,6 +85,34 @@ class RingingStringsTest {
         assertReads(play(2.5, Plucked(e2, 0.5, until = 1.3), Plucked(e3, 1.3)), 1.3, 2.5, e3, e2)
     }
 
+    @Test fun `an octave plucked over its low note still ringing is read as itself`() {
+        // Every harmonic of the octave is the low note's too, so the two together read as the low one.
+        assertReads(play(2.5, Plucked(e2, 0.5), Plucked(e3, 1.3)), 1.3, 2.5, e3, e2)
+    }
+
+    @Test fun `so is a twelfth`() {
+        assertReads(play(2.5, Plucked(e2, 0.5), Plucked(b3, 1.3)), 1.3, 2.5, b3, e2)
+    }
+
+    @Test fun `a string plucked again isn't its octave, louder or quieter`() {
+        for (db in listOf(-24.0, -30.0, -36.0)) assertReads(play(2.5, Plucked(e2, 0.5), Plucked(e2, 1.3, db = db)), 1.3, 2.5, e2)
+    }
+
+    @Test fun `a pluck after a frame with no peaks is read as it is`() {
+        val ringing = RingingStrings(8192, rate)
+        val peaks = (1..6).map { PitchDetector.Peak(it * 110.0, -40.0 - it) }
+        repeat(6) { ringing.choose(null, 110.0, emptyList(), it * 2048L) { null } }
+        ringing.plucked(110.0, 6 * 2048L)
+        assertEquals(110.0, ringing.choose(Pitch(110.0, partials = 6), 110.0, peaks, 7 * 2048L) { null }!!.hz, 1e-9)
+        assertEquals(110.0, ringing.choose(Pitch(110.0, partials = 6), 110.0, emptyList(), 8 * 2048L) { null }!!.hz, 1e-9)
+    }
+
+    @Test fun `once an octave over it is stopped, the low note is shown again`() {
+        val heard = readings(play(4.5, Plucked(e2, 0.5, fall = 3.0), Plucked(e3, 1.3, until = 2.3)))
+        assertTrue("the octave is read", heard.filter { it.first in 1.7..2.3 }.all { isNote(it.second, e3, 5.0) })
+        assertTrue("what's left is read", heard.filter { it.first > 3.3 }.all { isNote(it.second, e2, 3.0) })
+    }
+
     @Test fun `once a short note is gone, the string left ringing is shown again`() {
         val heard = readings(play(4.5, Plucked(b3, 0.5, fall = 3.0), Plucked(e4, 1.3, fall = 70.0)))
         assertTrue("the short note is read", heard.any { (t, hz) -> t in 1.3..2.2 && isNote(hz, e4, 5.0) })
